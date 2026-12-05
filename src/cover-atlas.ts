@@ -183,7 +183,7 @@ export class CoverAtlas {
     return this.selectedKey !== undefined && this.keyOf(record) === this.selectedKey;
   }
 
-  private request(record: ArchiveRecord | undefined, size: number, priority = false) {
+  private request(record: ArchiveRecord | undefined, size: number, priority = false, rank?: number) {
     const full = record?.album?.coverUrl, url = sizedCoverUrl(full, size);
     const request: CoverRequest = {
       size,
@@ -192,17 +192,18 @@ export class CoverAtlas {
       title: record?.title,
       external: record?.id.startsWith("external:"),
       priority,
+      ...(rank !== undefined ? { rank } : {}),
     };
     return this.painter.render(request);
   }
 
-  setSlot(slot: number, record: ArchiveRecord | undefined) {
+  setSlot(slot: number, record: ArchiveRecord | undefined, rank?: number) {
     const key = this.keyOf(record);
     this.slotRecords[slot] = record;
     if (this.slotKeys[slot] === key) return;
     this.release(slot);
     this.slotKeys[slot] = key;
-    const tile = this.tileOfKey.get(key) ?? this.allocate(key, record);
+    const tile = this.tileOfKey.get(key) ?? this.allocate(key, record, rank);
     this.tiles[tile]!.refs++;
     this.slotTile[slot] = tile;
     this.writeSlot(slot);
@@ -223,7 +224,7 @@ export class CoverAtlas {
     }
   }
 
-  private allocate(key: string, record: ArchiveRecord | undefined) {
+  private allocate(key: string, record: ArchiveRecord | undefined, rank?: number) {
     let index = this.tiles.findIndex((tile) => tile === undefined);
     if (index < 0 && this.rows < this.maxRows) {
       this.resize(Math.min(this.maxRows, this.rows * 2));
@@ -252,7 +253,7 @@ export class CoverAtlas {
     // only if the picture cannot be loaded.
     const picture = record && key !== this.titledKey(record) ? this.pictureOf(record) : undefined;
     const generation = this.generation;
-    const { id, tile: painted } = this.request(record, this.tileWidth);
+    const { id, tile: painted } = this.request(record, this.tileWidth, false, rank);
     tile.request = id;
     void painted.then((art) => {
       if (!art || this.disposed || generation !== this.generation || this.tiles[index] !== tile) return;

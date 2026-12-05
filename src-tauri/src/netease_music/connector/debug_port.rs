@@ -25,6 +25,7 @@ use tungstenite::{client::client_with_config, protocol::WebSocketConfig, Message
 pub const PORT: u16 = 9233;
 
 const PAGE_URL: &str = "orpheus://orpheus/pub/app.html";
+const MAC_PAGE_URL: &str = "orpheus://orpheus/app.html";
 const MAX_BYTES: usize = 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
 /// `state` is polled every second.
@@ -241,7 +242,10 @@ const LYRICS_BODY: &str = r#"
   if (!lyric || typeof lyric !== 'object') return { status: 'store' };
   const online = playing.onlineResourceId == null || playing.onlineResourceId === '' ? id : String(playing.onlineResourceId);
   const owner = lyric.resourceTrackId == null ? '' : String(lyric.resourceTrackId);
-  if (owner === '' || (owner !== id && owner !== online)) {
+  // Only the Mac preflight may confirm an ownerless model, after the player's own
+  // load completes in the same song/play session. The Windows ID check is unchanged.
+  const confirmedMac = owner === '' && typeof macOwnerConfirmed !== 'undefined' && macOwnerConfirmed === lyric;
+  if (!confirmedMac && (owner === '' || (owner !== id && owner !== online))) {
     if (lyric.isLoading) return { status: 'loading' };
     if (!load) return { status: lyric.isLyricFetchFailed === true ? 'failed' : 'none' };
     // Not awaited: NetEase reads its cache, else its server.
@@ -359,6 +363,19 @@ fn play_failure(failure: Failure) -> String {
 
 pub fn state() -> Result<DebugState, String> {
     state_at(PORT)
+}
+
+/// Bounded Mac reads/control reuse the same allowlisted page, loopback transport and deadlines.
+/// The caller supplies only compiled-in scripts, never JavaScript received over IPC.
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_evaluate(body: &str, action: bool) -> Result<Option<Value>, String> {
+    let script = format!("(() => {{{FIND_STORE}{body}}})()");
+    let budget = if action { PLAY_BUDGET } else { LYRICS_BUDGET };
+    match run(PORT, &script, Instant::now() + budget) {
+        Ok(value) => Ok(Some(value)),
+        Err(Failure::Unavailable) if !action => Ok(None),
+        Err(error) => Err(play_failure(error)),
+    }
 }
 
 /// The ordinary modes only: leaving FM or AI can replace the queue, so those stay in NetEase.
@@ -531,6 +548,12 @@ fn seek_script(track_id: &str, position: f64) -> String {
 fn lyrics_script(track_id: &str, load: bool) -> String {
     // The id reaches the script only as a JSON string literal.
     let id = serde_json::to_string(track_id).unwrap_or_else(|_| "\"\"".into());
+    #[cfg(target_os = "macos")]
+    {
+        let prepare = include_str!("macos-lyrics-prepare.js");
+        format!("(async () => {{\n  const id = {id};\n  const load = {load};{FIND_STORE}{prepare}{LYRICS_BODY}}})()")
+    }
+    #[cfg(not(target_os = "macos"))]
     format!("(() => {{\n  const id = {id};\n  const load = {load};{FIND_STORE}{LYRICS_BODY}}})()")
 }
 
@@ -542,10 +565,16 @@ fn pick_page(body: &[u8]) -> Result<Option<String>, String> {
         let field = |name| target.get(name).and_then(Value::as_str);
         let id = field("id")?;
         (field("type") == Some("page")
-            && field("url").is_some_and(|url| url.starts_with(PAGE_URL))
+            && field("url").is_some_and(is_player_page)
             && valid_page_id(id))
         .then(|| id.to_owned())
     }))
+}
+
+fn is_player_page(url: &str) -> bool {
+    // Exact entrypoint, optionally followed by query/hash; no lookalike host or suffix.
+    let entry = url.split(['?', '#']).next().unwrap_or("");
+    entry == PAGE_URL || entry == MAC_PAGE_URL
 }
 
 /// Built from the page id; the address in the target list is not used.
@@ -865,7 +894,11 @@ pub fn restart() -> Result<(), String> {
     {
         windows_restart::restart()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        super::macos::restart()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         Err("unsupported：重新启动网易云目前仅支持 Windows".into())
     }
@@ -1074,6 +1107,17 @@ mod windows_restart {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn player_entrypoints_are_exact_on_both_platforms() {
+        for url in [
+            "orpheus://orpheus/app.html", "orpheus://orpheus/app.html?x=1",
+            "orpheus://orpheus/pub/app.html#playing",
+        ] { assert!(super::is_player_page(url)); }
+        for url in [
+            "https://example.com/app.html", "orpheus://orpheus/app.html.evil",
+            "orpheus://orpheus/pub/app.html/other", "orpheus://other/app.html",
+        ] { assert!(!super::is_player_page(url)); }
+    }
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
@@ -1486,9 +1530,14 @@ mod tests {
         // Only for the song that plays, only while NetEase holds none of its lyrics and loads none, and
         // only the action NetEase's playing page dispatches when it opens.
         assert!(script.contains("if (playing.resourceTrackId == null || String(playing.resourceTrackId) !== id) return { status: 'changed' };"));
-        assert!(script.contains("if (owner === '' || (owner !== id && owner !== online)) {\n    if (lyric.isLoading) return { status: 'loading' };\n    if (!load) return { status: lyric.isLyricFetchFailed === true ? 'failed' : 'none' };"));
+        assert!(script.contains("if (!confirmedMac && (owner === '' || (owner !== id && owner !== online))) {\n    if (lyric.isLoading) return { status: 'loading' };\n    if (!load) return { status: lyric.isLyricFetchFailed === true ? 'failed' : 'none' };"));
         assert!(script.contains("store.dispatch({ type: 'async:lyric/fetchLyric', payload: { force: true } });"));
-        assert_eq!(script.matches("dispatch(").count(), 1);
+        assert_eq!(script.matches("dispatch(").count(), if cfg!(target_os = "macos") { 2 } else { 1 });
+        if cfg!(target_os = "macos") {
+            assert!(script.contains("completed = await Promise.race("));
+            assert!(script.contains("playingAfter.playId !== macPlayId"));
+            assert!(script.contains("macOwnerConfirmed = lyricAfter"));
+        }
         assert!(script.contains("if (lyric.displayType !== 'default') return { status: 'none' };"));
         for other in ["playOneTrackInPlayingList", "setPlayingPosition", "doAction", "curPlayingList", "localTrack", "filename"] {
             assert!(!script.contains(other), "{other}");

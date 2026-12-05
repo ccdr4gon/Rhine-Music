@@ -64,7 +64,7 @@ assert.equal(print.fog,true,'Distant prints recede with the archive atmosphere')
 a.light.shadePrint(printShader);
 assert.equal(printShader.uniforms.musicPrintLightColumn,a.shader.uniforms.musicLightColumn,'Covers follow the same continuous light position as the shell');
 assert.ok(printShader.vertexShader.includes('instanceMatrix * musicPrintOrigin'),'Instanced and extracted covers evaluate light in the same world coordinates');
-assert.ok(printShader.fragmentShader.includes('outgoingLight *= mix(musicPrintAmbient, 1.0, printLight)'),'The print field only attenuates real diffuse illumination');
+assert.ok(printShader.fragmentShader.includes('outgoingLight *= mix(musicPrintAmbient, 1.0, vMusicPrintLight)'),'The print field only attenuates real diffuse illumination');
 
 // Shelf emphasis: a tinted shadow pool on the rows in front of the selection, a lit
 // band along its row and a rim on the raised case. Offsets are (lane, row) from the
@@ -106,7 +106,7 @@ assert.deepEqual(a.shader.uniforms.musicRibbonGain.value.toArray(), [...SELECTIO
 // every other case in the pool's shade.
 const songShade = `(1.0 - musicCard) * musicSong * ${fixed(SELECTION_SONG_SHADE)}`;
 assert.ok(/float musicRow = [^;]*\* musicFocus;/.test(a.shader.fragmentShader) &&
-  /float musicRim = [^;]*\* max\(vMusicField\.z \* vMusicField\.y \* exp\(-musicNear \* musicNear\) \* musicFocus, musicCard \* musicSong\);/.test(a.shader.fragmentShader) &&
+  /float musicRim = [^;]*\* max\(vMusicField\.z \* vMusicField\.y \* vMusicGuidance\.z \* musicFocus, musicCard \* musicSong\);/.test(a.shader.fragmentShader) &&
   a.shader.fragmentShader.includes(`outgoingLight *= mix(vec3(1.0), musicPoolTint, max(vMusicField.x * musicFocus, ${songShade}))`), 'Band, rim and pool vanish when neither the shelf nor the song scene is shown');
 assert.ok(!/musicRow = [^;]*musicSong/.test(a.shader.fragmentShader), 'The band along the shelf row belongs to the shelf alone');
 assert.ok(!/vMusicField\.z\) \* musicSong|vMusicField\.z \* musicSong/.test(a.shader.fragmentShader), 'The song scene never reads a case\'s height against the light column');
@@ -123,6 +123,19 @@ assert.equal(printShader.uniforms.musicPoolTint, a.shader.uniforms.musicPoolTint
 assert.equal(printShader.uniforms.musicFocus, a.shader.uniforms.musicFocus, 'Covers and shells share one focus');
 assert.equal(printShader.uniforms.musicSong, a.shader.uniforms.musicSong, 'Covers and shells share one song-scene share');
 assert.ok(printShader.vertexShader.includes('vMusicPrintPool = musicSelectionField(vMusicPrintOrigin - musicPrintLightColumn).x'), 'Covers evaluate the same pool as their shell');
+assert.ok(printShader.vertexShader.includes('vMusicPrintLight = exp(-dot(printDistance, printDistance))') &&
+  !printShader.fragmentShader.includes('exp(-dot(printDistance, printDistance))'),
+  'A print evaluates its constant per-case distance once per vertex, not per pixel');
+assert.ok(a.shader.vertexShader.includes('vMusicGuidance = vec3(guidedLight, laneLight * hotLight, exp(-musicNear * musicNear))') &&
+  !a.shader.fragmentShader.includes('float laneRadius') && !a.shader.fragmentShader.includes('float rowDistance'),
+  'Only origin-dependent lighting is hoisted; local edge transport remains per pixel');
+assert.ok(a.shader.fragmentShader.includes('exp(-fromSpine * musicEdgeFalloff.x)') &&
+  a.shader.fragmentShader.includes('dot(normal, normalize(vViewPosition))'),
+  'Surface-dependent frosting/rim/view-angle calculations are not approximated at the vertices');
+for (const shader of [a.shader, printShader]) {
+  assert.match(shader.vertexShader, /flat varying (?:vec3 vMusicGuidance|float vMusicPrintLight);/);
+  assert.match(shader.fragmentShader, /flat varying (?:vec3 vMusicGuidance|float vMusicPrintLight);/);
+}
 assert.ok(printShader.fragmentShader.includes(`outgoingLight *= mix(vec3(1.0), musicPoolTint, max(vMusicPrintPool * musicFocus, ${songShade}))`), 'The pool, or the song scene\'s shade, multiplies the print');
 assert.equal(printShader.uniforms.musicCard.value, 0, 'A print without its own share is a chain print');
 { const card = { value: 1 }, lifted = {uniforms:{},vertexShader:'#include <begin_vertex>',fragmentShader:'#include <opaque_fragment>'};

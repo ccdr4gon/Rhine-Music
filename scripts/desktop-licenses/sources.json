@@ -1,5 +1,9 @@
 [
   {
+    "url": "https://raw.githubusercontent.com/madsmtm/objc2/8852b424193ca41602281b3d7540d7c8ed51e49a/LICENSE.md",
+    "file": "objc2-LICENSE.md"
+  },
+  {
     "url": "https://raw.githubusercontent.com/dropbox/rust-alloc-no-stdlib/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE",
     "file": "alloc-stdlib-0.3.0-BSD.txt"
   },

@@ -78,6 +78,11 @@ pub fn queue_path() -> Option<PathBuf> {
 /// read again. `with_source` asks for the playlist the queue came from as well (playlist
 /// columns are switched on); the stamp says which was asked, so switching it re-reads.
 pub fn read(known: Option<&str>, with_source: bool) -> Result<QueueReply, String> {
+    #[cfg(target_os = "macos")]
+    {
+        return super::macos_queue::read(known, with_source);
+    }
+    #[cfg(not(target_os = "macos"))]
     match queue_path() {
         Some(path) => read_from(&path, known, with_source),
         None => Ok(QueueReply::Missing),
@@ -164,7 +169,7 @@ pub(crate) fn digits(id: &str) -> bool {
 }
 
 /// Tracks in the order NetEase lists them (`displayOrder`), not its shuffle order.
-fn parse(value: &Value) -> (Vec<QueueTrack>, bool) {
+pub(super) fn parse(value: &Value) -> (Vec<QueueTrack>, bool) {
     let Some(list) = value.get("list").and_then(Value::as_array) else {
         return (Vec::new(), false);
     };

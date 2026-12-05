@@ -12,7 +12,9 @@ v1.0.0 的 Windows 正式入口是 `src-tauri/src/main.rs`，目前只交付 Por
 
 `src-tauri/src/media.rs` 及其 Windows 实现连接系统媒体会话，独立于本地曲库 HTTP 路由；`main.rs` 通过两个受窗口权限限制的 Tauri 命令提供状态和控制。`src/external_player/external-media.ts` 管理用户选择、能力及断线。页面一次显示一个来源（2026-10-06 起没有模式）：地址为 `?source=player`（旧的 `?mode=external` 同样）时 `music-app.ts` 以播放器为当前来源，复用原场景，仅映射所选播放器的当前曲目，且不创建本地 MusicPlayer；不带参数时是本地音乐。原播放器负责发声；媒体封面与状态仅保存在内存。具体能力与边界见 [播放器连接说明](../PLAYERS.md)。
 
-`npm run desktop:prepare` 构建界面并收集依赖许可。`build-desktop.mjs` 强制 `--no-bundle`，`package-portable.mjs` 从干净临时目录、按允许清单生成 ZIP；只带主程序、`dist/` 映射的 `web/` 和许可（2026-10-06 起不再带启动脚本），不复制现有用户数据。不再生成 NSIS/MSI，也不自动安装 WebView2。Node、Vite、TypeScript 和 Rust 工具链仅用于开发。旧 `scripts/music-*.mjs` 保留为 macOS 浏览器入口与行为对照，不进入便携包。
+`npm run desktop:prepare` 构建界面并收集依赖许可。Windows 上 `build-desktop.mjs` 强制 `--no-bundle`，`package-portable.mjs` 从干净临时目录、按允许清单生成 ZIP；只带主程序、`dist/` 映射的 `web/` 和许可（2026-10-06 起不再带启动脚本），不复制现有用户数据。macOS 上使用平台配置构建并签名 `.app`，`package-macos.mjs` 验签后压缩应用；数据位于 Application Support，不放进包内。不生成 NSIS/MSI，也不自动安装 WebView2。Node、Vite、TypeScript 和 Rust 工具链仅用于开发。旧 `scripts/music-*.mjs` 保留为浏览器入口与行为对照，不进入客户端包。
+
+macOS 没有 Windows SMTC，`media.rs` 的 Mac 分支分派给 `netease_music/connector/macos.rs`。该模块通过 AppKit 按准确 bundle ID 发现、正常退出网易云；仅在界面二次确认后启动固定本机调试端口。传输复用 `debug_port.rs` 的回环地址、截止时间、消息大小和精确页面入口校验。两平台均在网易云为当前来源时自动读取队列，旧 `neteaseQueue` 偏好迁移删除。Mac 的 `macos_queue.rs` 使用编译进程序的显示字段投影脚本；歌单分列开启时，`playlists.rs` 将 `macos-playlists.js` 投影的自建歌单目录与标准网易云容器内 SQLite 的对应缓存歌曲合并，沿用 Windows 只读、无锁、上限和写入冲突重试机制。不会读取账号／Cookie／播放历史，缺失的缓存不是空歌单。来源模块的相互隔离不变。Mac 原生圆角窗口通过覆盖式隐藏标题栏实现，仅隐藏系统按钮而保留自绘控件，Windows 保持无标题栏样式。
 
 已运行的验证和未覆盖范围见 [Windows 记录](../WINDOWS.md)，决策范围见 [迁移决策](../refactor/desktop-decision.md)。
 

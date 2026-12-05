@@ -553,7 +553,7 @@ test('desktop window controls share the header row and remain independent of pan
   const main = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
   const capability = JSON.parse(readFileSync(new URL('../src-tauri/capabilities/desktop.json', import.meta.url), 'utf8'));
   const css = readFileSync(new URL('../src/window-frame.css', import.meta.url), 'utf8');
-  assert.match(main, /\.decorations\(false\)\s*\.shadow\(true\)/);
+  assert.match(main, /\.decorations\(cfg!\(target_os = "macos"\)\)\s*\.visible\(!cfg!\(target_os = "macos"\)\)\s*\.shadow\(true\)/);
   assert.match(frame, /const current = isDesktop \? tauri\?\.window\?\.getCurrentWindow\(\) : undefined;\s*if \(!current\) return;/);
   const actions = [...frame.matchAll(/<button type="button" data-window="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(actions, ['fullscreen', 'minimize', 'maximize', 'close']);
@@ -720,7 +720,7 @@ test('the shelf (2026-10-05 design): tag, facts, a play ring with its note, the 
   // The shelf's 42 px ring is the selected song's own play button (2026-10-09; it was the header's
   // play / pause): its own action, words and ring (ringPlay, songRing; below).
   assert.match(app, /<button data-action="shelf-play" id="shelf-play" class="play-ring play-ring-big"/);
-  assert.match(app, /case "shelf-play":\s*ringPlay\(navigationSelection\(\)\);\s*break;/);
+  assert.match(app, /case "shelf-play":\s*case "song-play":\s*ringPlay\(navigationSelection\(\)\);\s*break;/);
   assert.match(body(app, 'function syncPlayButton() {', '\nfunction '), /applyRing\(document\.querySelector<HTMLButtonElement>\("#shelf-play"\), songRing\(navigationSelection\(\)\)\);/);
   assert.match(body(app, 'function syncRing() {', '\nfunction '), /song\(document\.querySelector\("#shelf-play"\), navigationSelection\(\)\);/);
   // Beside it: the playing song's number as a button back to it (any column, 2026-10-07), or
@@ -936,7 +936,7 @@ test('the song rows\' ▶, P, and ● 012 / L back to the playing song (2026-10-
   assert.match(app, /\[\$\("\.music-browse-veil"\), \$\("\.selection-bracket"\), \$\("\.album-callout"\), \$\("\.music-navigation"\), \$\("\.music-keyhint"\)\]/);
   assert.match(app, /syncBracket\(\);\s*syncSongHop\(\);/, 'every frame, nothing after the bracket');
   assert.match(body(app, 'function syncSelectionPlay() {', '\n}'), /^function syncSelectionPlay\(\) \{\s*syncKeyHint\(\);\s*$/);
-  assert.match(app, /case "shelf-play":\s*ringPlay\(navigationSelection\(\)\);\s*break;/);
+  assert.match(app, /case "shelf-play":\s*case "song-play":\s*ringPlay\(navigationSelection\(\)\);\s*break;/);
   // A row's ▶ (its number's cell): that row's song; the rest of the row only selects it. A tap or
   // a pen's press on a row whose ▶ was not shown before it only selects too (the review of
   // 2026-10-08: the tap hovered the row, so ▶ was under the finger; songView.playAllowed). Every
@@ -1158,9 +1158,9 @@ test('the shelf\'s and the details\' ring are their song\'s play button; the hea
   assert.deepEqual(press([0, false], [320, true]), [['mine?', 3], ['play', 3]], 'a double press plays once');
   assert.deepEqual(press([0, false], [900, true]), [['mine?', 3], ['play', 3], ['mine?', 3], ['toggle']], 'a press after the double-click time pauses');
   // A mouse press on these rings leaves the focus where it was, so Enter still opens the details.
-  assert.match(app, /document\.addEventListener\("mousedown", \(event\) => \{\s*if \(\(event\.target as Element \| null\)\?\.closest\?\.\('#shelf-play, \[data-action="detail-play"\]'\)\) event\.preventDefault\(\);\s*\}, true\);/);
+  assert.match(app, /document\.addEventListener\("mousedown", \(event\) => \{\s*if \(\(event\.target as Element \| null\)\?\.closest\?\.\('#shelf-play, #song-play, \[data-action="detail-play"\]'\)\) event\.preventDefault\(\);\s*\}, true\);/);
   // The shelf's ring is the selection's (where the selection is going), the details' the song they show.
-  assert.match(app, /case "shelf-play":\s*ringPlay\(navigationSelection\(\)\);\s*break;/);
+  assert.match(app, /case "shelf-play":\s*case "song-play":\s*ringPlay\(navigationSelection\(\)\);\s*break;/);
   assert.match(app, /case "detail-play":\s*ringPlay\(selected\);\s*break;/);
   // The header's ring and Space stay pause / resume of what plays.
   assert.match(app, /case "play-pause":\s*togglePlayback\(\);\s*break;/);
@@ -1391,13 +1391,13 @@ test('帧率上限 caps the frame loop (frame-cap.ts): a held-back frame only me
   const loop = body(app, 'function frame(ms: number) {', '\n}');
   // A display frame before the cap's next run measures the display for the frame pacing (the
   // review, 2026-10-11: otherwise it took the cap's interval for the display's and rested at the cap).
-  assert.match(loop, /const capped = !document\.hidden;\s*if \(capped && !frameCap\.admit\(ms\)\) \{\s*if \(scene && !viewer\?\.isOpen\) scene\.skipFrame\(ms \/ 1000\);\s*waitForFrame\(frameCap\.next\);\s*return;\s*\}/);
+  assert.match(loop, /const capped = !document\.hidden;\s*if \(capped && \(ms < frameNotBefore \|\| !frameCap\.admit\(ms\)\)\) \{\s*if \(scene && !viewer\?\.isOpen\) scene\.skipFrame\(ms \/ 1000\);\s*waitForFrame\(Math\.max\(frameNotBefore, frameCap\.next\)\);\s*return;\s*\}/);
   assert.ok(loop.indexOf('frameCap.admit(ms)') < loop.indexOf('scene.update('), 'before anything is updated or drawn');
   // After a run: the later of the resting scene's slot and the cap's next run (no wake on a display
   // frame the cap would throw away); a timer only when that is more than a display frame away.
   assert.match(loop, /waitForFrame\(Math\.max\(quiet \? scene!\.nextFrameAt\(\) \* 1000 : 0, capped \? frameCap\.next : 0\)\);\s*$/);
   const wait = body(app, 'function waitForFrame(at: number) {', '\n}');
-  assert.match(wait, /if \(wait > Math\.max\(1, \(scene\?\.displayFrame \?\? 0\) \* 1000\)\) \{[^}]*scene\?\.frameWaited\(\);\s*frameTimer = window\.setTimeout\(requestFrame, wait\);\s*\} else scheduleFrame\(\);/);
+  assert.match(wait, /if \(wait > Math\.max\(1, \(scene\?\.displayFrame \?\? 0\) \* 1000\)\) \{[\s\S]*?scene\?\.frameWaited\(\);\s*frameTimer = window\.setTimeout\([\s\S]*?scheduleFrame\(\);[\s\S]*?\}, wait\);\s*\} else scheduleFrame\(\);/);
   // The rates against displays of 60 to 240 Hz are checked in check-frame-pacing.mjs.
 });
 

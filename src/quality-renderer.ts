@@ -10,6 +10,7 @@ import { CoverMipTexture } from "./cover-filtering.ts";
 type MultisampleSupport = { color: number[]; depth: number[] };
 const sampleSupport = new WeakMap<THREE.WebGLRenderer, MultisampleSupport>();
 const watchedContexts = new WeakSet<THREE.WebGLRenderer>();
+const configuredTransmissionRenderers = new WeakSet<THREE.WebGLRenderer>();
 
 function supportedSamples(renderer: THREE.WebGLRenderer): MultisampleSupport {
   const gl = renderer.getContext();
@@ -130,6 +131,40 @@ export function updateSceneSamples(
     pass.target.samples = samples;
   }
   return samples;
+}
+
+/**
+ * Three's internal transmission render target defaults to 4x MSAA to prevent
+ * feedback loops during double-sided back-face draws. For frosted glass whose
+ * sampled mip already averages many texels, 2x MSAA (where supported by both
+ * RGBA16F and DEPTH_COMPONENT24) halves sample shading and resolve bandwidth
+ * while keeping the multisampled renderbuffer resolve intact.
+ */
+export function configureFrostedTransmissionTarget(
+  renderer: THREE.WebGLRenderer,
+  enabled: () => boolean,
+) {
+  if (configuredTransmissionRenderers.has(renderer)) return;
+  configuredTransmissionRenderers.add(renderer);
+  const setRenderTarget = renderer.setRenderTarget.bind(renderer);
+  renderer.setRenderTarget = (target, activeCubeFace, activeMipmapLevel) => {
+    if (
+      enabled() &&
+      target instanceof THREE.WebGLRenderTarget &&
+      !Array.isArray(target.texture) &&
+      target.texture.generateMipmaps &&
+      target.resolveDepthBuffer === false &&
+      target.resolveStencilBuffer === false &&
+      target.samples > 2
+    ) {
+      const support = supportedSamples(renderer);
+      if (support.color.includes(2) && support.depth.includes(2) && renderer.capabilities.maxSamples >= 2) {
+        target.dispose();
+        target.samples = 2;
+      }
+    }
+    setRenderTarget(target, activeCubeFace, activeMipmapLevel);
+  };
 }
 
 function scenePass(composer: EffectComposer) {

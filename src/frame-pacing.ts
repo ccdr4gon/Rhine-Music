@@ -96,8 +96,8 @@ export class FramePacing {
 
   /**
    * For a host loop that can wait between display frames instead of requesting
-   * every one: the time (seconds, animation-frame clock) of the next frame
-   * this scene needs, or 0 when it needs the very next one. Input and mutators
+   * every one: the earliest timestamp (seconds, animation-frame clock) that
+   * may update this scene, or 0 when it needs the very next frame. Input and mutators
    * call onWake to end a wait early; a host that waits calls waited().
    */
   nextFrameAt() {
@@ -105,9 +105,11 @@ export class FramePacing {
     const frame = this.displayFrame();
     const every = this.restEvery(frame);
     if (every < 2) return 0;
-    // An animation frame requested between two display frames runs at once,
-    // stamped with the earlier one: ask just after the slot's frame began.
-    return this.lastUpdate + (every + 0.25) * frame;
+    // Request before the slot: WebKit can wait until the next display frame.
+    // Waiting until after it misses that frame (120 Hz resting at 40, not 60).
+    // Some engines instead answer immediately with the previous frame's stamp;
+    // the host must reject that early stamp BEFORE consuming its frame-cap slot.
+    return this.lastUpdate + (every - 0.5) * frame;
   }
 
   /** The display's frame (seconds): the median of the last nine intervals between display frames. */

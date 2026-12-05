@@ -213,6 +213,7 @@ export class MusicSelectionLighting {
     shader.vertexShader = `
       varying vec3 vMusicPrintOrigin;
       varying float vMusicPrintPool;
+      flat varying float vMusicPrintLight;
       uniform vec3 musicPrintLightColumn;
     ` + selectionFieldGLSL + shader.vertexShader;
     shader.vertexShader = shader.vertexShader.replace("#include <begin_vertex>", `
@@ -223,10 +224,13 @@ export class MusicSelectionLighting {
       #endif
       vMusicPrintOrigin = (modelMatrix * musicPrintOrigin).xyz;
       vMusicPrintPool = musicSelectionField(vMusicPrintOrigin - musicPrintLightColumn).x;
+      vec3 printDistance = (vMusicPrintOrigin - musicPrintLightColumn) / vec3(6.0, 3.35, 5.5);
+      vMusicPrintLight = exp(-dot(printDistance, printDistance));
     `);
     shader.fragmentShader = `
       varying vec3 vMusicPrintOrigin;
       varying float vMusicPrintPool;
+      flat varying float vMusicPrintLight;
       uniform vec3 musicPrintLightColumn;
       uniform float musicPrintAmbient;
       uniform vec3 musicPoolTint;
@@ -238,9 +242,7 @@ export class MusicSelectionLighting {
       // The low local key reaches nearby rows/lanes; the stacked shelf shelters
       // the rest. The lifted cover stays in the light while its neighbors fall
       // below it. This attenuation only removes diffuse light, never adds white.
-      vec3 printDistance = (vMusicPrintOrigin - musicPrintLightColumn) / vec3(6.0, 3.35, 5.5);
-      float printLight = exp(-dot(printDistance, printDistance));
-      outgoingLight *= mix(musicPrintAmbient, 1.0, printLight);
+      outgoingLight *= mix(musicPrintAmbient, 1.0, vMusicPrintLight);
       // The rows in front of the selection share the shell's shadow pool; in the song
       // scene every cover but the large card's shares the chain's shade.
       outgoingLight *= mix(vec3(1.0), musicPoolTint, max(vMusicPrintPool * musicFocus, (1.0 - musicCard) * musicSong * ${f(SELECTION_SONG_SHADE)}));
@@ -272,6 +274,7 @@ export class MusicSelectionLighting {
       varying vec3 vMusicLocal;
       varying vec3 vMusicOrigin;
       varying vec3 vMusicField;
+      flat varying vec3 vMusicGuidance;
       uniform vec3 musicLightColumn;
     `;
     shader.vertexShader = declarations + selectionFieldGLSL + shader.vertexShader;
@@ -284,6 +287,25 @@ export class MusicSelectionLighting {
       #endif
       vMusicOrigin = (modelMatrix * musicOrigin).xyz;
       vMusicField = musicSelectionField(vMusicOrigin - musicLightColumn);
+      // Every vertex of a case has the same origin. Keep these uniform-per-case
+      // exponentials out of the fragment loop, including the refractive back
+      // faces. Flat interpolation carries the result without smoothing it.
+      float laneDistance = abs(vMusicOrigin.x - musicLightColumn.x);
+      float laneRadius = laneDistance / 3.2;
+      float coreLight = exp(-laneRadius * laneRadius * laneRadius * laneRadius);
+      float spillRadius = laneDistance / 7.2;
+      float spillLight = exp(-spillRadius * spillRadius * spillRadius * spillRadius);
+      float laneLight = 0.58 * coreLight + 0.42 * spillLight;
+      float rowDistance = (vMusicOrigin.z - musicLightColumn.z) / 5.5;
+      float rowLight = exp(-rowDistance * rowDistance);
+      float hotDistance = (vMusicOrigin.z - musicLightColumn.z) / 1.1;
+      float hotLight = exp(-hotDistance * hotDistance);
+      float neighborDistance = (vMusicOrigin.z - musicLightColumn.z) / 2.4;
+      float neighborLight = exp(-neighborDistance * neighborDistance);
+      float guidedLight = 0.58 * coreLight * mix(0.12, 1.0, rowLight)
+                        + 0.42 * spillLight * neighborLight;
+      float musicNear = (vMusicOrigin.x - musicLightColumn.x) / ${f(F.rimLane)};
+      vMusicGuidance = vec3(guidedLight, laneLight * hotLight, exp(-musicNear * musicNear));
     `);
     shader.fragmentShader = declarations + `
       uniform vec3 musicScatterColor;
@@ -303,23 +325,10 @@ export class MusicSelectionLighting {
     const glass = surface === "Frosted_Polymer";
     const spine = surface === "Ivory_Edges";
     shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", `
-      float laneDistance = abs(vMusicOrigin.x - musicLightColumn.x);
-      float laneRadius = laneDistance / 3.2;
-      float coreLight = exp(-laneRadius * laneRadius * laneRadius * laneRadius);
-      float spillRadius = laneDistance / 7.2;
-      float spillLight = exp(-spillRadius * spillRadius * spillRadius * spillRadius);
       // Both neighboring genre columns receive a broad, weaker wash. Two lanes
       // away it has almost vanished; only nearby rows carry the cross-shelf band.
-      float laneLight = 0.58 * coreLight + 0.42 * spillLight;
-      float rowDistance = (vMusicOrigin.z - musicLightColumn.z) / 5.5;
-      float rowLight = exp(-rowDistance * rowDistance);
-      float hotDistance = (vMusicOrigin.z - musicLightColumn.z) / 1.1;
-      float hotLight = exp(-hotDistance * hotDistance);
       // The reference has a warm local ribbon, not uniformly glowing spines.
-      float neighborDistance = (vMusicOrigin.z - musicLightColumn.z) / 2.4;
-      float neighborLight = exp(-neighborDistance * neighborDistance);
-      float guidedLight = 0.58 * coreLight * mix(0.12, 1.0, rowLight)
-                        + 0.42 * spillLight * neighborLight;
+      float guidedLight = vMusicGuidance.x;
       outgoingLight *= mix(0.96, 1.04, guidedLight);
       ${glass || spine ? `
         float fromSpine = max(0.0, vMusicLocal.x - musicShellBounds.x);
@@ -333,7 +342,7 @@ export class MusicSelectionLighting {
         // A narrow glint at the top and the lit spine changes with viewing angle.
         // Warm light stays on the glass; the independent cover has no such term.
         float ribbon = topRim * (0.22 + 0.78 * edgeTransport) + ${spine ? '0.18' : '0.035'} * edgeTransport * grazing;
-        outgoingLight += musicScatterColor * musicScatterStrength * laneLight * hotLight * ribbon * 0.8;
+        outgoingLight += musicScatterColor * musicScatterStrength * vMusicGuidance.y * ribbon * 0.8;
       ` : ''}
       // Selection emphasis on the shelf. A bright band runs along the selected
       // row, across the neighboring lanes, on the strip each stepped row exposes.
@@ -347,9 +356,8 @@ export class MusicSelectionLighting {
                     + musicScatterColor * (musicScatterStrength * musicRibbonGain.y * musicRow);
       ${glass || spine ? `
         // The raised case carries a rim along its spine-side edge.
-        float musicNear = (vMusicOrigin.x - musicLightColumn.x) / ${f(F.rimLane)};
         float musicRim = exp(-fromSpine * ${f(F.rimFalloff)})
-                       * max(vMusicField.z * vMusicField.y * exp(-musicNear * musicNear) * musicFocus, musicCard * musicSong);
+                       * max(vMusicField.z * vMusicField.y * vMusicGuidance.z * musicFocus, musicCard * musicSong);
         outgoingLight += musicScatterColor * (musicScatterStrength * musicRibbonGain.z * musicRim);
       ` : ''}
       // The rows between the selection and the camera lie in a tinted shadow; in the song

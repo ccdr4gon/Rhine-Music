@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { glassRevealGLSL, frostedTransmissionGLSL, FROSTED_ROUGHNESS } from "./glass-reveal.ts";
 import { internalOpticsFragment } from "./internal-optics.ts";
-import { setMusicGlassClarity } from "./music-model.ts";
+import { setMusicGlassClarity, shadeFrostedTransmission } from "./music-model.ts";
 import { CASE_DETAIL, caseDetailShader, caseDetailTheme, caseDetailUniforms, caseTintTheme } from "./music-case-detail.ts";
 import { ThemeTransition } from "./theme-transition.ts";
 import { configureThinFaceMaterial } from "./thin-face-material";
@@ -15,6 +15,7 @@ type Palette = { high: Surface; low?: Surface };
 // on one mesh so transparent shells never overlap during a quality change.
 export class CardAppearance {
   musicLighting?: MusicSelectionLighting;
+  readonly frostedTransmissionScale: THREE.IUniform<number> = { value: 1 };
   private palettes = new Map<string, Palette>();
   private warmth = { value: 1 };
 
@@ -100,12 +101,19 @@ export class CardAppearance {
           // The music case's merged detail: per-surface finish, and the same coverage
           // pattern dissolving the shelf stand-ins out where the lifted detail comes in.
           caseDetailShader(shader, true, tint);
+        } else if (mesh.userData.musicShell && mat.transmission > 0) {
+          shadeFrostedTransmission(shader, this.frostedTransmissionScale);
         }
         this.musicLighting?.shade(shader, name, card);
       };
       mat.customProgramCacheKey = () =>
-        `archive-surface-clarity-${name}-${Boolean(palette.low)}-${Boolean(mesh.userData.keepFrosted)}-${Boolean(mesh.userData.musicShell)}-${detail ? "tinted-detail" : false}`;
-      if (mesh.userData.thinFaceCoverage) configureThinFaceMaterial(mat);
+        `archive-surface-clarity-${name}-${Boolean(palette.low)}-${Boolean(mesh.userData.keepFrosted)}-${Boolean(mesh.userData.musicShell)}-${detail ? "tinted-detail" : false}-v2`;
+      if (mesh.userData.thinFaceCoverage) {
+        // Outward bevels of closed music shells never show their inward side;
+        // culling back faces keeps strips out of the back-face transmission pass.
+        if (mesh.userData.musicShell) mat.side = THREE.FrontSide;
+        configureThinFaceMaterial(mat);
+      }
     }
   }
 
@@ -258,7 +266,15 @@ export class CardAppearance {
       const mesh = child as THREE.Mesh;
       const mat = mesh.material as THREE.MeshBasicMaterial;
       if (mesh.userData.albumCover) mesh.userData.coverDisposed = true;
-      if (!mesh.userData.surface) mat.map?.dispose();
+      if (!mesh.userData.surface) {
+        mat.map?.dispose();
+        // Returning labels own their canvas; the current case already uses a new
+        // one. Release its pixel backing now instead of retaining it until GC.
+        if (mesh.userData.printedLabel && (mat.map as THREE.CanvasTexture | null)?.isCanvasTexture) {
+          const canvas = mat.map!.image as HTMLCanvasElement;
+          canvas.width = canvas.height = 0;
+        }
+      }
       mat.dispose();
     }
   }

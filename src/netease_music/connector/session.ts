@@ -14,8 +14,6 @@ import { playlistSummary, queueControlStatus, type PortState, type QueueControl 
 
 /** NetEase's switches, saved with the app's other preferences (rhine-music-preferences). */
 export interface NeteasePreferences {
-  /** Show NetEase's saved play queue. Off until the user switches it on. */
-  neteaseQueue: boolean;
   // (▶ asking NetEase through its debugging port is no switch: the owner, 2026-10-09, "do not make
   // this a setting option". An earlier build's saved `neteaseControl` is ignored.)
   /** One shelf column per NetEase playlist, read once the queue is shown. */
@@ -118,7 +116,7 @@ export class NeteaseSession {
   externalQueue: { tracks: QueueTrack[]; truncated: boolean; source?: QueueSource } | undefined;
   queueStamp: string | undefined;
   queueStatus = "";
-  // The user's NetEase playlists, read from its local database after the second opt-in.
+  // The user's NetEase playlists, read while playlist columns are enabled.
   externalPlaylists: NeteasePlaylist[] | undefined;
   playlistStamp: string | undefined;
   playlistStatus = "";
@@ -139,7 +137,6 @@ export class NeteaseSession {
   playbackModeControl(): { mode?: PlaybackMode; reason: string } {
     const mode = playbackMode(this.debugState.mode);
     const reason = !this.current() ? "当前播放器未提供播放模式控制"
-      : !this.host.preferences.neteaseQueue ? "请先在设置中开启显示网易云播放队列"
       : !this.debugState.available ? "需要连接网易云调试端口"
       : this.debugState.mode === "playFm" ? "私人 FM 的播放模式请在网易云中调整"
       : this.debugState.mode === "playAi" ? "心动模式请在网易云中调整"
@@ -217,10 +214,10 @@ export class NeteaseSession {
   get isCurrent() {
     return this.current();
   }
-  /** NetEase's queue is shown only for a selected NetEase source after the user opted in. */
+  /** NetEase's queue is always shown while NetEase is the selected source. */
   shownQueue() {
     const media = this.host.media;
-    return media && this.host.preferences.neteaseQueue && this.current() && this.externalQueue?.tracks.length
+    return media && this.current() && this.externalQueue?.tracks.length
       ? this.externalQueue : undefined;
   }
   /** The playlist column a case stands in, when the columns are playlists. */
@@ -364,7 +361,7 @@ export class NeteaseSession {
     return !!this.playlistAsked && now - this.playlistAsked.at <= PLAYLIST_JUMP_TIMEOUT_MS;
   }
   private async refreshQueue() {
-    if (!this.host.preferences.neteaseQueue || !this.current()) {
+    if (!this.current()) {
       this.externalQueue = undefined;
       this.queueStamp = undefined;
       return;
@@ -395,9 +392,9 @@ export class NeteaseSession {
       this.queueStatus = String(error instanceof Error ? error.message : error);
     }
   }
-  /** The user's playlists from NetEase's local database, only with both switches on. */
+  /** The user's playlists from NetEase's local database, only with playlist columns on. */
   private async refreshPlaylists() {
-    if (!this.host.preferences.neteaseQueue || !this.host.preferences.playlistColumns || !this.current()) {
+    if (!this.host.preferences.playlistColumns || !this.current()) {
       this.externalPlaylists = undefined;
       this.playlistStamp = undefined;
       this.playlistsCut = false;
@@ -432,7 +429,7 @@ export class NeteaseSession {
     }
   }
   private async refreshDebug() {
-    if (!this.host.preferences.neteaseQueue || !this.current()) {
+    if (!this.current()) {
       this.debugState = { available: false };
       this.debugProbed = false;
       this.debugError = "";
@@ -669,12 +666,6 @@ export class NeteaseSession {
   }
 
 
-  /** The queue switch changed: what was read goes, and the next poll reads again. */
-  queueSwitched(on: boolean) {
-    this.externalQueue = undefined;
-    this.queueStamp = undefined;
-    this.queueStatus = on ? "正在读取网易云播放队列…" : "";
-  }
   /** The playlist-columns switch changed: what was read goes, and the next poll reads again. */
   playlistsSwitched(on: boolean) {
     this.externalPlaylists = undefined;

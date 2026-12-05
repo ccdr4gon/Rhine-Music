@@ -1,4 +1,9 @@
 [[permission]]
+identifier = "allow-record-runtime-event"
+description = "Append only enum-valued runtime events and numeric renderer counters to two bounded local diagnostics files. No arbitrary paths or text."
+commands.allow = ["record_runtime_event"]
+
+[[permission]]
 identifier = "allow-choose-music-folders"
 description = "Select the main music folder through the system dialog. No arbitrary file writes."
 commands.allow = ["choose_music_folders"]

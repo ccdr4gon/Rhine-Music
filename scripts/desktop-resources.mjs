@@ -71,6 +71,11 @@ for (const pkg of packages) {
   if (!texts.length && supplemental[id]) {
     texts.push(await readFile(path.join(project, 'scripts/desktop-licenses', supplemental[id]), 'utf8'));
   }
+  // objc2's published crates omit the workspace-level licensing notice.
+  // Keep its Apple SDK caveat alongside the MIT text and each crate's authors.
+  if (!texts.length && pkg.repository === 'https://github.com/madsmtm/objc2' && pkg.license?.split(' OR ').includes('MIT')) {
+    texts.push(await readFile(path.join(project, 'scripts/desktop-licenses/objc2-LICENSE.md'), 'utf8'));
+  }
   // These packages declare a standard license but omit its text from the crate.
   if (!texts.length && ['ferrous-opencc@0.4.0', 'ferrous-opencc-compiler@0.4.0'].includes(id)) {
     texts.push(`Apache-2.0 as declared in the published Cargo.toml.\n\n${await readFile(path.join(project, 'public/licenses/apache-2.0.txt'), 'utf8')}`);

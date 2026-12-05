@@ -236,7 +236,7 @@ test('the app: one page per source, local playback and BGM only for 本地音乐
   assert.match(app, /const player = playerCurrent \? undefined : new MusicPlayer\(\{/);
   assert.match(app, /sound: !playerCurrent && preferences\.sound,/);
   // The players' connection for a player as the current source; the chooser for 本地音乐, in the client only.
-  assert.match(app, /const externalMedia = playerCurrent\n  \? new ExternalMediaConnection\(playerMediaPort\(nativeMediaPort\), playerLinks\(preferences\.playerLink, rememberPlayer\)\)\n  : undefined;/);
+  assert.match(app, /const externalMedia = playerCurrent\n  \? new ExternalMediaConnection\(playerMediaPort\(nativeMediaPort\), playerLinks\(preferences\.playerLink, rememberPlayer\),\s*\{ absenceGraceMs: isMacDesktop \? 5000 : 0, report: event => runtimeEvent\(event\) \}\)\n  : undefined;/);
   assert.match(app, /const playerChooser = !playerCurrent && isDesktop\n  \? new ExternalMediaConnection\(playerMediaPort\(nativeMediaPort\), playerLinks\(preferences\.playerLink, rememberPlayer\)\)\n  : undefined;/);
   // The switch: the local player stops first, the choice is saved and written out, then the page goes,
   // replaced in the page's history: no back or forward (a mouse button, Alt+←) leads to the other
@@ -303,7 +303,10 @@ test('a start that fails says why, and the window outlives WebView2 failing unde
   // Every window open_main makes is watched; the page's process ending reloads it, WebView2's own
   // makes the window again ("main", the capability's), and the close that takes is no exit.
   const open = body(main, 'fn open_main(', '\n}\n');
-  assert.match(open, /WebviewWindowBuilder::new\(app, "main",[\s\S]*\.decorations\(false\)[\s\S]*watch_webview\(&window\);\s*Ok\(\(\)\)$/);
+  assert.match(open, /WebviewWindowBuilder::new\(app, "main",[\s\S]*\.decorations\(cfg!\(target_os = "macos"\)\)[\s\S]*watch_webview\(&window\);\s*Ok\(\(\)\)$/);
+  assert.match(open, /#\[cfg\(target_os = "macos"\)\]\s*let builder = builder\.title_bar_style\(tauri::TitleBarStyle::Overlay\)\.hidden_title\(true\)/);
+  assert.match(open, /NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton/);
+  assert.match(open, /button\.setHidden\(true\)[\s\S]*window\.show\(\)\?;\s*window\.set_focus\(\)\?/);
   assert.deepEqual(JSON.parse(read('src-tauri/capabilities/desktop.json')).windows, ['main']);
   const watch = body(main, 'fn watch_webview(window: &tauri::WebviewWindow) {', '\n}\n');
   assert.match(watch, /RENDER_PROCESS_EXITED[\s\S]*BROWSER_PROCESS_EXITED[\s\S]*add_ProcessFailed/);

@@ -109,6 +109,12 @@ pub enum PlaylistsReply {
 }
 
 pub fn database_path() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        return Some(macos_database_path(&PathBuf::from(std::env::var_os("HOME")?)));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
     let base = std::env::var_os("LOCALAPPDATA")?;
     Some(
         PathBuf::from(base)
@@ -117,6 +123,11 @@ pub fn database_path() -> Option<PathBuf> {
             .join("Library")
             .join("webdb.dat"),
     )
+    }
+}
+
+fn macos_database_path(home: &Path) -> PathBuf {
+    home.join("Library/Containers/com.netease.163music/Data/Documents/storage/sqlite_storage.sqlite3")
 }
 
 /// `known` is the stamp of the playlists the caller already shows. The stamp follows what
@@ -125,6 +136,21 @@ pub fn database_path() -> Option<PathBuf> {
 /// listed song has no usable record, the stamp also says which songs those are, and they
 /// are looked up on every call so that they appear once NetEase has saved them.
 pub fn read(known: Option<&str>) -> Result<PlaylistsReply, String> {
+    #[cfg(target_os = "macos")]
+    {
+        // Mac keeps the directory in its live model, not persistentModel. Only
+        // projected created-playlist fields leave the player, never the raw model.
+        let value = crate::netease_music::connector::debug_port::macos_evaluate(
+            include_str!("macos-playlists.js"), false
+        )?.ok_or("网易云调试端口未连接，无法读取歌单目录")?;
+        if value.get("store") != Some(&Value::Bool(true)) {
+            return Err("网易云歌单目录尚未就绪，稍后重试".into());
+        }
+        let host = serde_json::to_vec(&value).map_err(|_| ERR_FORMAT)?;
+        let path = database_path().ok_or("无法确定网易云的用户数据目录")?;
+        return read_with_host(&path, known, Some(&host));
+    }
+    #[cfg(not(target_os = "macos"))]
     match database_path() {
         Some(path) => read_from(&path, known),
         None => Ok(PlaylistsReply::Missing),
@@ -132,11 +158,15 @@ pub fn read(known: Option<&str>) -> Result<PlaylistsReply, String> {
 }
 
 pub fn read_from(path: &Path, known: Option<&str>) -> Result<PlaylistsReply, String> {
+    read_with_host(path, known, None)
+}
+
+fn read_with_host(path: &Path, known: Option<&str>, host: Option<&[u8]>) -> Result<PlaylistsReply, String> {
     for attempt in 0..ATTEMPTS {
         if attempt > 0 {
             std::thread::sleep(RETRY_PAUSE);
         }
-        match attempt_read(path, known) {
+        match attempt_read(path, known, host) {
             Ok(reply) => return Ok(reply),
             Err(Problem::Busy) => {}
             Err(Problem::Failed(message)) => return Err(message),
@@ -152,14 +182,14 @@ enum Problem {
     Failed(String),
 }
 
-fn attempt_read(path: &Path, known: Option<&str>) -> Result<PlaylistsReply, Problem> {
+fn attempt_read(path: &Path, known: Option<&str>, host: Option<&[u8]>) -> Result<PlaylistsReply, Problem> {
     let before = match glance(path)? {
         Glance::Missing => return Ok(PlaylistsReply::Missing),
         Glance::Writing => return Err(Problem::Busy),
         steady => steady,
     };
     // The connection is closed before the second glance.
-    let result = open(path).and_then(|database| collect(&database, known));
+    let result = open(path).and_then(|database| collect(&database, known, host));
     // Without locks, a read that overlapped a write may have mixed two states of the
     // database; whatever it returned is discarded.
     if glance(path)? != before {
@@ -291,6 +321,8 @@ fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Problem> {
 struct HostRow {
     #[serde(default)]
     data: Option<HostData>,
+    #[serde(default)]
+    truncated: bool,
 }
 
 #[derive(Deserialize)]
@@ -351,7 +383,10 @@ enum Local {
 
 /// The created playlists in NetEase's order, and whether there are more than
 /// `MAX_PLAYLISTS`.
-fn created(database: &Connection) -> Result<(Vec<Listed>, bool), Problem> {
+fn created(database: &Connection, host: Option<&[u8]>) -> Result<(Vec<Listed>, bool), Problem> {
+    if let Some(bytes) = host {
+        return created_from_bytes(bytes);
+    }
     let mut statement = database.prepare(SQL_LIST).map_err(problem)?;
     let bytes = match payload(&mut statement, HOST_KEY, MAX_LIST_BYTES)? {
         Payload::Text(bytes) => bytes,
@@ -359,7 +394,13 @@ fn created(database: &Connection) -> Result<(Vec<Listed>, bool), Problem> {
         // NetEase has not saved a playlist list: nobody has signed in on this PC.
         Payload::Absent => return Ok((Vec::new(), false)),
     };
-    let Some(data) = parse::<HostRow>(&bytes)?.data else {
+    created_from_bytes(&bytes)
+}
+
+fn created_from_bytes(bytes: &[u8]) -> Result<(Vec<Listed>, bool), Problem> {
+    if bytes.len() > MAX_LIST_BYTES { return Err(Problem::Failed(ERR_SIZE.into())); }
+    let row = parse::<HostRow>(bytes)?;
+    let Some(data) = row.data else {
         return Ok((Vec::new(), false));
     };
     let star = text(Some(&data.star_playlist_id));
@@ -385,7 +426,7 @@ fn created(database: &Connection) -> Result<(Vec<Listed>, bool), Problem> {
             id,
         });
     }
-    Ok((listed, false))
+    Ok((listed, row.truncated))
 }
 
 fn local(statement: &mut Statement<'_>, playlist: &str) -> Result<Local, Problem> {
@@ -450,8 +491,8 @@ fn content_stamp(listed: &[Listed], more: bool) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-fn collect(database: &Connection, known: Option<&str>) -> Result<PlaylistsReply, Problem> {
-    let (mut listed, more) = created(database)?;
+fn collect(database: &Connection, known: Option<&str>, host: Option<&[u8]>) -> Result<PlaylistsReply, Problem> {
+    let (mut listed, more) = created(database, host)?;
     let mut statement = database.prepare(SQL_IDS).map_err(problem)?;
     for playlist in &mut listed {
         playlist.local = local(&mut statement, &playlist.id)?;
@@ -522,6 +563,36 @@ fn collect(database: &Connection, known: Option<&str>) -> Result<PlaylistsReply,
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn macos_live_directory_joins_only_its_playlists_to_the_read_only_cache() {
+        let fixture = Fixture::new();
+        fixture.list("10", &["2", "1"]);
+        fixture.track("1", "First");
+        fixture.track("2", "Second");
+        // A stale Windows-style directory must not override the projected live Mac directory.
+        fixture.playlists(json!([playlist(json!("90"), "Stale", 1)]), json!([]), "");
+        let host = json!({"store":true,"truncated":false,"data":{
+            "starPlaylistId":"10","createPlaylist":[
+                {"id":"10","name":"Favorites","trackCount":2},
+                {"id":"20","name":"Not cached","trackCount":5}
+            ]
+        }}).to_string();
+        let before = std::fs::read(&fixture.path).unwrap();
+        let files = fixture.files();
+        let PlaylistsReply::Playlists {stamp,playlists,truncated} =
+            read_with_host(&fixture.path,None,Some(host.as_bytes())).unwrap() else {panic!()};
+        assert_eq!(playlists.len(),2);
+        assert_eq!(playlists[0].id,"10");
+        assert!(playlists[0].liked && playlists[0].complete && !truncated);
+        assert_eq!(titles(&playlists[0]),["Second","First"]);
+        assert!(playlists[1].tracks.is_empty() && !playlists[1].complete);
+        assert!(matches!(read_with_host(&fixture.path,Some(&stamp),Some(host.as_bytes())).unwrap(),PlaylistsReply::Unchanged{..}));
+        assert_eq!(std::fs::read(&fixture.path).unwrap(),before);
+        assert_eq!(fixture.files(),files);
+        assert!(macos_database_path(fixture.dir.path()).starts_with(fixture.dir.path()));
+        assert!(macos_database_path(fixture.dir.path()).ends_with("storage/sqlite_storage.sqlite3"));
+    }
 
     const SCHEMA: &str = "
         PRAGMA page_size = 1024;

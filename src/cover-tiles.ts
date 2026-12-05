@@ -3,7 +3,7 @@ import { paintCoverArt } from "./cover-paint.ts";
 import { coverTint, type CoverTint } from "./cover-tint.ts";
 
 /** `fallbackUrl` is tried when `url` cannot be loaded (a smaller rendition the server may not have). */
-export type CoverRequest = { size: number; url?: string; fallbackUrl?: string; title?: string; external?: boolean; priority?: boolean };
+export type CoverRequest = { size: number; url?: string; fallbackUrl?: string; title?: string; external?: boolean; priority?: boolean; rank?: number };
 
 /**
  * NetEase's public image server sizes a cover on request (the address ends in ?param=WxH).
@@ -35,6 +35,7 @@ async function loadImage(url: string) {
     await image.decode();
     return { source: image, width: image.naturalWidth, height: image.naturalHeight };
   } catch {
+    image.removeAttribute("src");
     return undefined;
   }
 }
@@ -47,14 +48,23 @@ function blankLevels(size: number) {
 
 /** Same result as the worker, for environments without workers/OffscreenCanvas. */
 export async function paintCoverTile(request: CoverRequest): Promise<CoverTile> {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = request.size;
-  const context = canvas.getContext("2d", { willReadFrequently: true })!;
-  const image = (request.url ? await loadImage(request.url) : undefined)
-    ?? (request.fallbackUrl ? await loadImage(request.fallbackUrl) : undefined);
-  const scale = paintCoverArt(context, request.size, { image, title: request.title, external: request.external });
-  const levels = coverMipmaps(context.getImageData(0, 0, request.size, request.size).data, request.size);
-  return { levels, scale, tint: image ? coverTint(levels) : undefined };
+  let canvas: HTMLCanvasElement | undefined;
+  let image: Awaited<ReturnType<typeof loadImage>>;
+  try {
+    // A fallback can have several pending image decodes. Do not reserve a large
+    // canvas for each network wait; painting below is synchronous once art is ready.
+    image = (request.url ? await loadImage(request.url) : undefined)
+      ?? (request.fallbackUrl ? await loadImage(request.fallbackUrl) : undefined);
+    canvas = document.createElement("canvas");
+    canvas.width = canvas.height = request.size;
+    const context = canvas.getContext("2d", { willReadFrequently: true })!;
+    const scale = paintCoverArt(context, request.size, { image, title: request.title, external: request.external });
+    const levels = coverMipmaps(context.getImageData(0, 0, request.size, request.size).data, request.size);
+    return { levels, scale, tint: image ? coverTint(levels) : undefined };
+  } finally {
+    if (canvas) canvas.width = canvas.height = 0;
+    image?.source.removeAttribute("src");
+  }
 }
 
 /**

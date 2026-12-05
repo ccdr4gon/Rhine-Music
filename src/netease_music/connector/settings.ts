@@ -53,13 +53,18 @@ export function playlistSummary(playlists: readonly NeteasePlaylist[], truncated
  * consent word for word under 说明 (panel-rows.ts), in the order the consents refer to (见下方 /
  * 见上方): the queue, the debugging port, the playlist columns.
  */
-export function queueSettingMarkup(source: ExternalMediaSource | undefined, enabled: boolean, status: string, control: QueueControl,
+export function queueSettingMarkup(source: ExternalMediaSource | undefined, status: string, control: QueueControl,
   playlists: { enabled: boolean; status: string } = { enabled: true, status: "" }, playKey = "P") {
   const key = esc(playKey);
   if (!isNeteaseSource(source)) return "";
-  const queue = consentSwitch("netease-queue", "显示网易云播放队列", "读取网易云保存在本机的当前播放队列，仅取歌曲编号、歌名、歌手、专辑、时长和封面地址；封面从网易云公开图片服务器加载。不读取账号、Cookie、播放历史或本地歌曲路径。打开后默认同时按歌单分列（读取本机歌单，见下方），可单独关闭。",
-    enabled, `<p class="external-note" data-queue-status role="status">${esc(status)}</p>`);
-  if (!enabled) return queue;
+  const queueStatus = (description: string) => `<div class="consent-group"><div class="settings-row consent-row"><span class="consent-name"><span>播放队列</span>${noteToggle("netease-queue-note", "播放队列")}</span></div><div class="consent-note" id="netease-queue-note" hidden><p>${esc(description)}</p></div><p class="external-note" data-queue-status role="status">${esc(status || "正在读取网易云播放队列…")}</p></div>`;
+  if (source?.kind === "native") {
+    return queueStatus("连接网易云后自动显示播放队列。通过本机 127.0.0.1:9233 读取歌曲编号、歌名、歌手、专辑、时长与公开封面地址，仅保存在内存。不读取账号、Cookie、播放历史或本地歌曲路径。")
+      + `<div class="settings-row"><span>调试端口</span><span class="port-state" data-debug-state="${control.state}" role="status">${PORT_WORDS[control.state]}</span></div><p class="external-note">暂停／继续、上一首／下一首直接控制网易云。可在队列中选歌播放、调整当前歌曲进度和显示歌词。需要重新启动时使用下方“重启网易云并连接”。</p>`
+      + consentSwitch("netease-playlists", "按歌单分列", "默认打开。通过本机调试端口读取你创建的歌单目录（含“我喜欢的音乐”），仅取编号、名称、封面地址和歌曲数。只读网易云本机 sqlite_storage.sqlite3 中这些歌单的歌曲编号及歌曲显示字段，不读取账号、Cookie、播放历史或收藏歌单。已缓存歌曲的歌单各为一列，右侧显示歌单列表；尚未缓存的歌曲需先在网易云打开该歌单。点击其他歌单的歌曲会让网易云从该曲开始播放这个歌单，替换其播放队列。目录与歌曲列表不保存到 Rhine。",
+        playlists.enabled, `<p class="external-note" data-playlist-status role="status">${esc(playlists.enabled ? playlists.status : "")}</p>`);
+  }
+  const queue = queueStatus("连接网易云后自动显示播放队列。读取网易云保存在本机的当前播放队列，仅取歌曲编号、歌名、歌手、专辑、时长和封面地址；封面从网易云公开图片服务器加载。不读取账号、Cookie、播放历史或本地歌曲路径。默认同时按歌单分列（读取本机歌单，见下方），可单独关闭。");
   // The debugging port is no switch (the owner, 2026-10-09: "do not make this a setting option"): its
   // state in a word, what it is used for and its full status under 说明, and the restart when a probe
   // found it closed.

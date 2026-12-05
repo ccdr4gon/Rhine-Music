@@ -47,6 +47,44 @@ export function configureMusicGlass(surface: string, material: THREE.MeshPhysica
   material.userData.musicShell = true;
 }
 
+/**
+ * Internal resolution multiplier for the music scene's frosted transmission
+ * capture. Every music glass surface keeps roughness >= 0.25 (ior 1.46), so
+ * transmission never samples finer than mip ~2.5 (~0.17x width); a 0.5x target
+ * with exact -1.0 mip compensation retains the full-resolution blur footprint.
+ */
+export const FROSTED_TRANSMISSION_SCALE = 0.5;
+
+const STOCK_TRANSMISSION_SAMPLE = `vec4 getTransmissionSample( const in vec2 fragCoord, const in float roughness, const in float ior ) {
+\t\tfloat lod = log2( transmissionSamplerSize.x ) * applyIorToRoughness( roughness, ior );
+\t\treturn textureBicubic( transmissionSamplerMap, fragCoord.xy, lod );
+\t}`;
+
+const FROSTED_TRANSMISSION_SAMPLE = `uniform float uFrostedTransmissionScale;
+\tvec4 getTransmissionSample( const in vec2 fragCoord, const in float roughness, const in float ior ) {
+\t\tfloat scale = max( uFrostedTransmissionScale, 1e-4 );
+\t\tfloat lod = max( 0.0, log2( transmissionSamplerSize.x / scale ) * applyIorToRoughness( roughness, ior ) + log2( scale ) );
+\t\treturn textureLod( transmissionSamplerMap, fragCoord.xy, lod );
+\t}`;
+
+/**
+ * Music-case glass stays visibly frosted (roughness >= 0.25, ior 1.46), so
+ * transmission always reads blurred mip levels on a LinearMipmapLinear target.
+ * Sample that hardware-filtered mip directly instead of 8-tap bicubic fetches.
+ */
+export function shadeFrostedTransmission(
+  shader: THREE.WebGLProgramParametersWithUniforms,
+  scale: THREE.IUniform<number> = { value: 1 },
+) {
+  if (!THREE.ShaderChunk.transmission_pars_fragment.includes(STOCK_TRANSMISSION_SAMPLE))
+    throw new Error("Music glass: transmission shader chunk no longer has expected bicubic sample");
+  shader.uniforms.uFrostedTransmissionScale = scale;
+  shader.fragmentShader = shader.fragmentShader.replace(
+    "#include <transmission_pars_fragment>",
+    THREE.ShaderChunk.transmission_pars_fragment.replace(STOCK_TRANSMISSION_SAMPLE, FROSTED_TRANSMISSION_SAMPLE),
+  );
+}
+
 /** Glass shell surfaces: thin-face coverage strips and the shell lighting apply to these. */
 export const MUSIC_SHELL_SURFACES = ["Frosted_Polymer", "Ivory_Edges", "Optical_Diffuser"] as const;
 export const isMusicShellSurface = (surface: string) =>

@@ -1,6 +1,7 @@
 import { playbackMode, playbackModeNames, playbackModeGlyph, nextPlaybackMode, type PlaybackMode } from "./playback-mode";
 import "@kitlangton/rolling-number/styles.css";
-import { flushDesktopPreferences, isDesktop, saveDesktopPreferences } from "./desktop";
+import { flushDesktopPreferences, isDesktop, isMacDesktop, saveDesktopPreferences } from "./desktop";
+import { recordRuntimeEvent, type RuntimeEvent } from "./runtime-events";
 import { chooseMusicFolders } from "./local_music/connector/folders";
 import { LocalLyrics } from "./local_music/connector/lyrics-api";
 import {
@@ -165,11 +166,6 @@ const preferences = {
     sound: true,
     soundVolume: 0.22,
     renderQuality: undefined as RenderQuality | undefined,
-    // While NetEase is the current source: show its saved play queue. Off until the user switches it on.
-    // (▶, P, opening a song's details, a double-clicked row and the shelf's and the details' ring on
-    // another song ask NetEase to play a song of its queue through its debugging port whenever the
-    // port answers: no switch, the owner, 2026-10-09, "do not make this a setting option".)
-    neteaseQueue: false,
     // One shelf column per NetEase playlist, read from its local database once the queue is
     // shown. On unless switched off (the owner's choice, 2026-10-04).
     playlistColumns: true,
@@ -195,7 +191,6 @@ const preferences = {
       sound: boolean;
       soundVolume: number;
       renderQuality: RenderQuality;
-      neteaseQueue: boolean;
       playlistColumns: boolean;
       shortcuts: ShortcutOverrides;
       frameCap: number;
@@ -208,6 +203,9 @@ const preferences = {
     }>
   >("rhine-music-preferences", {}),
 };
+// Queue display is automatic on both desktop platforms, including profiles that saved false.
+const earlierQueueSwitch = Object.hasOwn(preferences, "neteaseQueue");
+delete (preferences as Record<string, unknown>).neteaseQueue;
 let renderQuality = normalizeQuality(
   preferences.renderQuality || qualityPresets[preferences.quality],
 );
@@ -241,7 +239,7 @@ if (retiredPlayer) {
   preferences.playerLink = null;
   history.replaceState(null, "", sourceAddress(location.href, "local"));
 }
-if (preferences.source !== currentSource || earlierMode || retiredPlayer) {
+if (preferences.source !== currentSource || earlierMode || retiredPlayer || earlierQueueSwitch) {
   preferences.source = currentSource;
   save("rhine-music-preferences", preferences);
 }
@@ -256,7 +254,8 @@ function rememberPlayer(link: SourceLink | null) {
   save("rhine-music-preferences", preferences);
 }
 const externalMedia = playerCurrent
-  ? new ExternalMediaConnection(playerMediaPort(nativeMediaPort), playerLinks(preferences.playerLink, rememberPlayer))
+  ? new ExternalMediaConnection(playerMediaPort(nativeMediaPort), playerLinks(preferences.playerLink, rememberPlayer),
+      { absenceGraceMs: isMacDesktop ? 5000 : 0, report: event => runtimeEvent(event) })
   : undefined;
 // While local music is current, discover players only in the compact list or source settings.
 // A discovery does not connect; choosing a row remembers it and switches the current source.
@@ -430,7 +429,7 @@ stage.innerHTML = `
       <h1 id="selection-title"></h1><p id="selection-artist" class="selection-artist"></p>
       <div class="selection-meta" id="selection-meta"><span class="selection-fact"><small id="selection-fact-a-key">专辑</small><span id="selection-fact-a" class="selection-fact-value"></span></span><span class="selection-fact selection-fact-count" ${playerCurrent ? "hidden" : ""}><small>曲目数</small><span id="selection-fact-b" class="selection-fact-value"></span></span></div>
       <div class="shelf-actions">
-        <div class="shelf-play"><button data-action="shelf-play" id="shelf-play" class="play-ring play-ring-big" aria-label="播放" aria-pressed="false" data-ring="plain" ${playerCurrent ? "disabled" : ""}><span class="transport-glyph transport-play" aria-hidden="true"></span><span class="transport-glyph transport-pause" aria-hidden="true"><i></i><i></i></span></button><button id="shelf-play-note" class="shelf-play-note" data-action="go-playing" hidden><i aria-hidden="true"></i><span></span></button><span id="shelf-play-status" class="shelf-play-status" role="status"></span></div>
+        <div class="shelf-play"><div class="shelf-transport" role="group" aria-label="播放控制">${playerCurrent ? `<button data-media-action="previous" class="transport-skip shelf-skip" aria-label="外部播放器上一曲" title="上一曲" disabled>${skipGlyph("prev")}</button>` : `<button data-action="previous-track" class="transport-skip shelf-skip" aria-label="上一曲" title="上一曲" disabled>${skipGlyph("prev")}</button>`}<button data-action="shelf-play" id="shelf-play" class="play-ring play-ring-big" aria-label="播放" aria-pressed="false" data-ring="plain" ${playerCurrent ? "disabled" : ""}><span class="transport-glyph transport-play" aria-hidden="true"></span><span class="transport-glyph transport-pause" aria-hidden="true"><i></i><i></i></span></button>${playerCurrent ? `<button data-media-action="next" class="transport-skip shelf-skip" aria-label="外部播放器下一曲" title="下一曲" disabled>${skipGlyph("next")}</button>` : `<button data-action="next-track" class="transport-skip shelf-skip" aria-label="下一曲" title="下一曲" disabled>${skipGlyph("next")}</button>`}</div><button id="shelf-play-note" class="shelf-play-note" data-action="go-playing" hidden><i aria-hidden="true"></i><span></span></button><span id="shelf-play-status" class="shelf-play-status" role="status"></span></div>
 
       </div>
       <section id="playlist-drum" class="playlist-drum" aria-label="歌单" hidden>
@@ -448,7 +447,7 @@ stage.innerHTML = `
     <p class="detail-caption" aria-hidden="true"><i></i><span id="detail-label"></span></p>
     <article id="album-detail-content" tabindex="-1"><div id="detail-head" class="detail-head"></div><div class="detail-copy-frame"><div id="detail-copy"><h1 id="detail-title" class="detail-title"></h1><div id="detail-info"></div></div></div><div id="detail-body" class="detail-body"></div></article>
   </section>
-  <section id="music-song" class="music-song" aria-label="播放列表" hidden>${songSceneMarkup()}</section>
+  <section id="music-song" class="music-song" aria-label="播放列表" hidden>${songSceneMarkup(playerCurrent)}</section>
   <div id="music-empty" class="music-empty" hidden>${playerCurrent ? '<small>YOUR PLAYER / THIS WINDOW</small><h1>让正在听的歌进入档案馆。</h1><p id="external-empty-note" role="status" hidden></p><button data-action="sources" data-section="sources" id="external-empty-sources">选择播放器 ↗</button><button data-action="local-source" class="subtle">改用本地音乐</button>' : '<small>YOUR PRIVATE COLLECTION</small><h1>让音乐进入这座档案馆。</h1><button data-action="library" data-section="folder">选择音乐主文件夹 ↗</button><button data-action="demo" class="subtle">先查看演示歌单</button>'}</div>
   <div id="music-panel-root"></div><div id="music-toast" role="status" aria-live="polite"><span id="music-toast-text"></span><button id="music-toast-action" class="toast-action" type="button" hidden></button></div>
   <div id="music-loading"><span class="loading-orbit"></span>${sourceSwitch
@@ -662,8 +661,10 @@ for (const button of [$("#shelf-play-note"), $("#song-go-playing"), $("#go-curre
 // too: left on the ring, a later Enter would play the song browsed to instead of opening its details
 // (2026-10-09 review). The details' ring is written anew with each song, hence the delegation.
 document.addEventListener("mousedown", (event) => {
-  if ((event.target as Element | null)?.closest?.('#shelf-play, [data-action="detail-play"]')) event.preventDefault();
+  if ((event.target as Element | null)?.closest?.('#shelf-play, #song-play, [data-action="detail-play"]')) event.preventDefault();
 }, true);
+for (const button of document.querySelectorAll<HTMLButtonElement>(".shelf-skip, .song-skip"))
+  button.addEventListener("mousedown", (event) => event.preventDefault());
 /**
  * A double press on a ring that plays its song (ringPlay) plays it once: the press after it within
  * the double-click time does not pause it. Touch's double tap on a song row alike (song-list.ts).
@@ -829,6 +830,12 @@ for (const event of ["wheel", "pointerdown", "touchstart", "keydown"] as const) 
   }, { passive: true });
 }
 let libraryRebuilding = false;
+let libraryRenderRetry = false, libraryRetryAt = 0, libraryRebuildFailures = 0;
+function runtimeEvent(event: RuntimeEvent) {
+  const memory = scene?.renderer.info;
+  recordRuntimeEvent(event, menu === "song" && mode === "detail" ? "song" : mode,
+    { textures: memory?.memory.textures, geometries: memory?.memory.geometries, programs: memory?.programs?.length });
+}
 type LibraryIntent = AlbumSelection & { openAfter: boolean } |
   { mode: "archive" | "detail" };
 let libraryIntent: LibraryIntent | undefined;
@@ -1348,6 +1355,8 @@ async function loadLibrary(force = false) {
       updateStatus();
       updateIntroductionStatus();
     }
+    if (!next && libraryRenderRetry && performance.now() >= libraryRetryAt && !boot?.active)
+      await applyLibrary();
   } catch (error) {
     apiAvailable = false;
     updateStatus();
@@ -1541,7 +1550,7 @@ async function applyLibrary() {
     && previousId === currentAlbum()?.id;
   const anchor = hadAlbums && (!playerCurrent || !!netease.shownQueue() || liveCard) ? moved(previousIndex) : -1;
   const shapeChanged = oldShape !== shapeKey(albums, genres);
-  if (scene && ready && oldVisual !== visualKey(albums, genres) && anchor >= 0) {
+  if (scene && ready && !libraryRenderRetry && oldVisual !== visualKey(albums, genres) && anchor >= 0) {
     // NetEase's queue moved to another playlist, or back, or NetEase's playlists were read again (or
     // a scan changed 本地音乐's playlists, where a song keeps its key), and the song the selection
     // rests on is still in its column. The cases took other keys, and
@@ -1568,17 +1577,30 @@ async function applyLibrary() {
     selected = anchor;
     scene.relayout(anchor);
     if (target !== anchor) select(target);
-  } else if (scene && ready && oldVisual !== visualKey(albums, genres)) {
+  } else if (scene && ready && (libraryRenderRetry || oldVisual !== visualKey(albums, genres))) {
     const reopen = presentation.openingOrDetail;
     const reopenMenu = menu;
     cancelSearchTrack();
     libraryRebuilding = true;
     libraryIntent = undefined;
+    runtimeEvent("rebuild_start");
     presentation.reset();
     detailTransition.hide(true);
     songTransition.hide(true);
     browseTransition.hide(true);
-    try { await scene.refreshLibrary(selected); }
+    try {
+      await scene.refreshLibrary(selected);
+      if (libraryRenderRetry) runtimeEvent("rebuild_recovered");
+      libraryRenderRetry = false;
+      libraryRebuildFailures = 0;
+    } catch {
+      // The refresh may already have reset the camera. Always run the restoration
+      // below, including the user's Esc/search intent received during the await.
+      libraryRenderRetry = true;
+      libraryRetryAt = performance.now() + Math.min(30_000, 1000 * 2 ** Math.min(++libraryRebuildFailures, 5));
+      runtimeEvent("rebuild_failed");
+      if (libraryRebuildFailures === 1) notify("界面资源暂时加载失败，正在恢复当前页面；音乐播放不受影响。");
+    }
     finally { libraryRebuilding = false; }
     const intent = libraryIntent as LibraryIntent | undefined;
     libraryIntent = undefined;
@@ -1603,6 +1625,8 @@ async function applyLibrary() {
     } else showBrowseSurface(sceneFocus);
   }
   if (!albums.length) {
+    runtimeEvent("library_empty");
+    libraryRenderRetry = false;
     cancelSearchTrack();
     presentation.reset();
   }
@@ -2550,6 +2574,7 @@ function syncPlayButton() {
   syncSelectionPlay();
   applyRing(document.querySelector<HTMLButtonElement>("#play-pause"), pauseResumeRing());
   applyRing(document.querySelector<HTMLButtonElement>("#shelf-play"), songRing(navigationSelection()));
+  applyRing(document.querySelector<HTMLButtonElement>("#song-play"), songRing(navigationSelection()));
   // The details' ring of a song (NetEase's queue, a local song); a lone live track's is its player's own (updateExternalControls).
   applyRing(document.querySelector<HTMLButtonElement>('#detail-toggle[data-action="detail-play"]'), songRing(selected));
   syncDetailTimeline();
@@ -2975,6 +3000,7 @@ function syncRing() {
     paint(button, theirs ? ring : "plain", theirs ? value : "0%");
   };
   song(document.querySelector("#shelf-play"), navigationSelection());
+  song(document.querySelector("#song-play"), navigationSelection());
   const detail = document.querySelector<HTMLElement>("#detail-toggle");
   if (detail?.dataset.action === "detail-play") song(detail, selected);
   else paint(detail, own, value);
@@ -3448,7 +3474,7 @@ function updateExternalControls() {
     const control = netease.queueControl();
     // The control switch is not part of the key: rebuilding under it would drop its focus.
     const restarting = netease.debugRestarting && !isNeteaseSource(shown);
-    const queueKey = JSON.stringify([shown?.id, isNeteaseSource(shown), preferences.neteaseQueue, preferences.playlistColumns, restarting, netease.playKey]);
+    const queueKey = JSON.stringify([shown?.id, isNeteaseSource(shown), preferences.playlistColumns, restarting, netease.playKey]);
     if (queueSetting && queueKey !== queueSettingVisual) {
       queueSettingVisual = queueKey;
       debugSettingVisual = "";
@@ -3458,7 +3484,7 @@ function updateExternalControls() {
       const again = focused?.id ? `#${CSS.escape(focused.id)}` : focused?.getAttribute("aria-controls") ? `[aria-controls="${CSS.escape(focused.getAttribute("aria-controls")!)}"]` : "";
       writeNotes(queueSetting, restarting
         ? '<p class="external-note" role="status">正在以调试端口重新启动网易云…</p>'
-        : queueSettingMarkup(shown, preferences.neteaseQueue, netease.queueStatus, control,
+        : queueSettingMarkup(shown, netease.queueStatus, control,
             { enabled: preferences.playlistColumns, status: netease.playlistStatus }, netease.playKey));
       if (focused) (again && queueSetting.querySelector<HTMLElement>(again) || sourcesPanelFocus())?.focus({ preventScroll: true });
     }
@@ -3548,7 +3574,8 @@ function syncExternal(): Promise<void> {
     // With the playlists read, the columns are playlists; otherwise the queue is the one column.
     const shelf = netease.shelf(source);
     const nextVisual = shelf ? shelf.key : mediaVisualKey(source);
-    if (nextVisual !== externalVisual) {
+    if (nextVisual !== externalVisual || libraryRenderRetry) {
+      if (libraryRenderRetry && performance.now() < libraryRetryAt) return;
       netease.queueLanesShown = shelf?.lanes ?? [];
       library = shelf ? shelf.library() : mediaLibrary(source);
       syncQueueChrome();
@@ -3685,6 +3712,9 @@ async function controlExternal(action: MediaAction, position?: number) {
 function renderSourcesSection(body: HTMLElement, name: string) {
   sourcesVisual = queueSettingVisual = debugSettingVisual = chooserVisual = "";
   body.innerHTML = `<div class="settings-heading"><h3 id="current-source-heading">${esc(name)}</h3></div><div id="external-queue"></div><div id="external-permission"></div>${!playerCurrent ? '<div class="settings-row"><span>音乐主文件夹</span><button class="settings-link" data-action="library" data-section="folder">选择…<span aria-hidden="true">↗</span></button></div>' : ''}<div class="settings-heading source-switch-heading"><h3>切换音乐来源</h3><p id="external-connection-status" role="status"></p></div><button class="external-source" data-action="local-source" aria-pressed="${!playerCurrent}"><span><strong>本地音乐</strong></span><em>${playerCurrent ? "切换" : "当前来源"}</em></button><div id="external-sources" class="external-source-list"></div><p data-media-warning class="external-warning" role="status"></p><div class="settings-actions"><button class="settings-link" data-action="refresh-sources">刷新来源<span aria-hidden="true">↻</span></button><button class="settings-link" data-action="disconnect-source">断开连接</button></div>`;
+  if (isMacDesktop) {
+    body.insertAdjacentHTML("beforeend", '<div class="settings-heading"><h3>网易云音乐 · macOS</h3><p>通过本机调试端口连接。重启会中断网易云当前播放；端口开启期间，本机其他程序也可访问它。仅在确认后退出并重新启动。</p></div><div class="settings-actions"><button class="settings-link" data-action="mac-netease-connect">重启网易云并连接</button></div>');
+  }
   if (externalMedia) return updateExternalControls();
   if (playerChooser) return updateChooser();
   setText($("#external-connection-status"), "连接外部播放器需要 Windows 客户端。");
@@ -3698,7 +3728,7 @@ function renderSourcesSection(body: HTMLElement, name: string) {
 function syncSourcesAlert(state = netease.queueControl().state) {
   const tab = document.querySelector<HTMLElement>('[data-panel-tab="source"]');
   if (!tab) return;
-  const alert = netease.isCurrent && preferences.neteaseQueue && PORT_NEEDS_LOOK.includes(state);
+  const alert = netease.isCurrent && PORT_NEEDS_LOOK.includes(state);
   tab.dataset.alert = String(alert);
   if (alert) tab.setAttribute("aria-label", `当前来源：${currentSourceName()}（调试端口${PORT_WORDS[state]}）`);
   else tab.removeAttribute("aria-label");
@@ -4856,6 +4886,35 @@ document.addEventListener("click", (e) => {
       externalMedia?.disconnect();
       void syncExternal();
       break;
+    case "mac-netease-connect":
+      if (!isMacDesktop || netease.debugRestarting) break;
+      if (target.dataset.confirm !== "true") {
+        target.dataset.confirm = "true";
+        target.textContent = "再点一次确认：退出网易云并开启本机调试端口";
+        break;
+      }
+      target.setAttribute("disabled", "");
+      target.textContent = "正在重启并连接…";
+      void (async () => {
+        try {
+          await netease.restart();
+          const connection = externalMedia ?? playerChooser;
+          if (!connection) throw new Error("播放器连接尚未初始化");
+          await connection.refresh(false);
+          const source = connection.sources.find(isNeteaseSource);
+          if (!source || !connection.select(source.id)) throw new Error("网易云已启动，请稍后刷新来源");
+          if (playerCurrent) await refreshExternal();
+          else choosePlayer(source.id);
+          notify("网易云已连接，正在自动读取播放队列。");
+        } catch (error) {
+          notify(String(error instanceof Error ? error.message : error));
+        } finally {
+          delete target.dataset.confirm;
+          target.removeAttribute("disabled");
+          target.textContent = "重启网易云并连接";
+        }
+      })();
+      break;
     case "netease-restart-debug":
       if (netease.debugRestarting) break;
       if (target.dataset.confirm !== "true") {
@@ -4923,6 +4982,7 @@ document.addEventListener("click", (e) => {
       break;
     // The shelf's 42 px ring: the selected song's own play button (ringPlay).
     case "shelf-play":
+    case "song-play":
       ringPlay(navigationSelection());
       break;
     // (▶ in a song row, data-action="play-row", is the row's: clickSongRow, above.)
@@ -5041,14 +5101,6 @@ document.addEventListener("change", (e) => {
   // 在线资料's switch is saved at once (with the contact saved before).
   if (el.id === "online-enabled") {
     void saveOnline(savedOnline.musicBrainzContact ?? "", el.checked, el);
-    return;
-  }
-  if (externalMedia && el.id === "netease-queue") {
-    preferences.neteaseQueue = el.checked;
-    savePrefs();
-    netease.queueSwitched(el.checked);
-    updateExternalControls();
-    void refreshExternal();
     return;
   }
   if (externalMedia && el.id === "netease-playlists") {
@@ -5298,6 +5350,8 @@ let lastFrame = 0,
   frameCount = 0,
   frameRequest = 0,
   frameTimer = 0,
+  // Earliest accepted stamp, not the timer's wall-clock time. Early callbacks do not use a cap slot.
+  frameNotBefore = 0,
   // The number of the loop's pending request: only that one runs the loop, so it is one loop.
   frameToken = 0;
 // 帧率上限 (frame-cap.ts): which display frames the loop may run on.
@@ -5317,6 +5371,8 @@ function scheduleFrame() {
 function requestFrame() {
   window.clearTimeout(frameTimer);
   frameTimer = 0;
+  // Input/state changes cancel a resting wait, including one with an RAF already pending.
+  frameNotBefore = 0;
   if (!frameRequest) scheduleFrame();
 }
 function frame(ms: number) {
@@ -5324,9 +5380,9 @@ function frame(ms: number) {
   // 帧率上限: a display frame before the next run's time (an early wake by input, or one stamped
   // before that time) only measures the display for the frame pacing; the loop then waits for it.
   const capped = !document.hidden;
-  if (capped && !frameCap.admit(ms)) {
+  if (capped && (ms < frameNotBefore || !frameCap.admit(ms))) {
     if (scene && !viewer?.isOpen) scene.skipFrame(ms / 1000);
-    waitForFrame(frameCap.next);
+    waitForFrame(Math.max(frameNotBefore, frameCap.next));
     return;
   }
   if (!document.hidden && scene) {
@@ -5418,11 +5474,16 @@ function frame(ms: number) {
  * when that is less than a display frame away (it is then the first that may run).
  */
 function waitForFrame(at: number) {
+  frameNotBefore = at;
   const wait = at - performance.now();
   if (wait > Math.max(1, (scene?.displayFrame ?? 0) * 1000)) {
     // The interval across this wait is not a display frame (FramePacing).
     scene?.frameWaited();
-    frameTimer = window.setTimeout(requestFrame, wait);
+    frameTimer = window.setTimeout(() => {
+      frameTimer = 0;
+      // Unlike an input wake, a timer must keep the earliest accepted stamp.
+      if (!frameRequest) scheduleFrame();
+    }, wait);
   } else scheduleFrame();
 }
 async function start() {
@@ -5475,6 +5536,11 @@ async function start() {
     scene.setQuality(renderQuality);
     scene.setReduced(preferences.reduced);
     await scene.precompile();
+    scene.renderer.domElement.addEventListener("webglcontextlost", () => runtimeEvent("webgl_lost"));
+    scene.renderer.domElement.addEventListener("webglcontextrestored", () => runtimeEvent("webgl_restored"));
+    runtimeEvent("page_ready");
+    // Slow, bounded technical samples help distinguish growth from fixed rendering cost.
+    setInterval(() => runtimeEvent("resource_sample"), 60_000);
     await prewarmSongPanel();
     scene.onSelect = (index, cell, lifted) => {
       if (boot?.active || panel) return;

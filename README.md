@@ -78,7 +78,7 @@ Windows 默认在程序旁的 **data/** 保存设置、索引、封面缓存与 
 
 升级前退出程序并备份 data/，用新包替换 exe、web/ 和许可文件，**保留自己的 data/**。需要改变数据位置时可设置绝对路径环境变量 MUSIC_DATA_DIR。应用不会自动寻找或迁移旧数据。
 
-macOS 保留旧 Node 服务入口与 [v0.2.0 历史发布包](https://github.com/RonaldDeng/Rhine-Music-Demo/releases/tag/v0.2.0)；v1.0.0 的这份便携包仅用于 Windows。
+macOS 新增 Tauri + Rust 原生应用构建：运行 `npm run desktop:macos` 生成当前架构的 `.app` ZIP，解压后打开 **Rhine Music.app**，无需 Node 或外部浏览器。数据保存在 `~/Library/Application Support/io.github.ccdr4gon.rhine-music/`，更新时只替换应用。采用系统圆角窗口和 WKWebView，支持本地音乐、网易云实时队列和自建歌单分列。在 **设置 → 当前来源 → 重启网易云并连接** 中确认后，Rhine 会正常退出网易云、以本机调试端口重新启动并连接。Mac 与 Windows 均自动显示网易云播放队列，不再提供显示开关；自建歌单歌曲来自本机缓存，未缓存内容需先在网易云打开。Mac 不支持 QQ 或其他播放器。构建与签名限制见 [macOS 说明](docs/MACOS.md)。旧 Node 服务入口与 [v0.2.0 历史发布包](https://github.com/RonaldDeng/Rhine-Music-Demo/releases/tag/v0.2.0)继续保留。
 
 ## 开发与说明
 
@@ -94,6 +94,7 @@ npm run check:desktop
 ```
 
 - [Windows 构建与验证](docs/WINDOWS.md)
+- [macOS 构建与验证](docs/MACOS.md)
 - [视觉与交互细节](DESIGN.md)
 - [客户端结构](docs/architecture/overview.md)
 - [音乐服务与数据](docs/MUSIC-SERVICE.md)

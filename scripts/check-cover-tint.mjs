@@ -224,7 +224,7 @@ test('both painters compute a tint only on the branch that painted real art (sou
     assert.ok(guarded, `${file}: the tint is conditional and absent otherwise, so the case keeps its amber`);
     const art = guarded[1];
     // The image is what loading the cover gave: its address, or the fallback rendition of the same cover.
-    assert.match(source, new RegExp(String.raw`const ${art} = \(\w+\.url \? await \w+\(\w+\.url\) : undefined\)\s*\?\? \(\w+\.fallbackUrl \? await \w+\(\w+\.fallbackUrl\) : undefined\);`), `${file}: the condition is the loaded image`);
+    assert.match(source, new RegExp(String.raw`(?:const )?${art} = \(\w+\.url \? await \w+\(\w+\.url\) : undefined\)\s*\?\? \(\w+\.fallbackUrl \? await \w+\(\w+\.fallbackUrl\) : undefined\);`), `${file}: the condition is the loaded image`);
     assert.match(source, new RegExp(String.raw`paintCoverArt\([^;]*\b${art}\b`), `${file}: and that image is what was painted`);
   }
 });
@@ -272,6 +272,7 @@ test('the main-thread painter leaves the missing-cover card without a tint', asy
   class Image {
     naturalWidth = 600; naturalHeight = 400; colour = RED;
     decode() { return this.src.startsWith('art') ? Promise.resolve() : Promise.reject(new Error('no image')); }
+    removeAttribute(name) { if (name === 'src') this.src = ''; }
   }
   const document = { createElement: () => ({ width: 0, height: 0, getContext: fakeContext }) };
   await withGlobals({ document, Image }, async () => {

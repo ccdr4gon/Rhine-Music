@@ -33,6 +33,14 @@ export class CoverMipTexture extends THREE.DataTexture {
     this.needsUpdate = true;
   }
 
+  /** These textures are exclusively owned; dispose is final, never a resize/reupload. */
+  override dispose() {
+    super.dispose();
+    this.dirtyLevels.clear();
+    this.mipmaps = [];
+    this.image = { data: new Uint8Array(0), width: 0, height: 0 };
+  }
+
   setFilteringAnisotropy(anisotropy: number) {
     this.coverAnisotropy.value = Math.min(4, Math.max(1, anisotropy));
     if (this.anisotropy !== 1) {

@@ -19,6 +19,13 @@ struct DesktopState {
     origin: String,
 }
 
+#[tauri::command]
+async fn record_runtime_event(state: tauri::State<'_, DesktopState>, record: rhine_music::runtime_events::Record) -> Result<(), String> {
+    let directory = state.directory.clone();
+    tauri::async_runtime::spawn_blocking(move || rhine_music::runtime_events::append(&directory, &record))
+        .await.map_err(|_| "诊断写入任务失败")?
+}
+
 /// The most the page may keep as its preferences (their compact JSON), saved or read at a start.
 const PREFERENCES_LIMIT: usize = 32 * 1024;
 /// The most of preferences.json a start reads: saved pretty-printed (library::write_json),
@@ -76,7 +83,7 @@ async fn media_control(
     .map_err(|error| error.to_string())?
 }
 
-/// Read only after the user switches on the queue while NetEase is the current source. `source`
+/// Read automatically while NetEase is the current source. `source`
 /// asks for the playlist the queue came from as well: set only while playlist columns are on.
 #[tauri::command]
 async fn netease_queue(
@@ -91,7 +98,7 @@ async fn netease_queue(
 }
 
 /// The playlists the user created in NetEase, from its local database. Asked for only while
-/// playlist columns are switched on with NetEase as the current source (which needs the queue shown).
+/// playlist columns are switched on with NetEase as the current source.
 #[tauri::command]
 async fn netease_playlists(
     stamp: Option<String>,
@@ -265,6 +272,15 @@ fn portable_paths(
     Ok((directory.join("web"), data))
 }
 
+#[cfg(target_os = "macos")]
+fn macos_paths(resources: PathBuf, application_data: PathBuf, override_data: Option<PathBuf>) -> Result<(PathBuf, PathBuf), String> {
+    let data = override_data.unwrap_or(application_data);
+    if !data.is_absolute() {
+        return Err("MUSIC_DATA_DIR 必须是绝对路径".into());
+    }
+    Ok((resources.join("web"), data))
+}
+
 /// Said when WebView2 cannot be found: Rhine Music never installs it (docs/WINDOWS.md), only names it.
 const WEBVIEW2_MISSING: &str = "这台电脑上没有找到 Microsoft Edge WebView2 Runtime，Rhine Music 需要它来显示界面。请从 https://developer.microsoft.com/microsoft-edge/webview2/ 下载并安装 WebView2 Runtime（Evergreen），然后再打开 Rhine Music。";
 
@@ -284,11 +300,19 @@ fn startup_failed(message: &dyn std::fmt::Display) -> ! {
 fn start(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Without WebView2 there is no window: Tauri would say so in English at every try below, over
     // a blank window, and the start would end without a word.
+    #[cfg(target_os = "windows")]
     if !matches!(tauri::webview_version(), Ok(version) if !version.is_empty()) {
         return Err(WEBVIEW2_MISSING.into());
     }
+    #[cfg(not(target_os = "macos"))]
     let (resources, data_dir) = portable_paths(
         &std::env::current_exe()?,
+        std::env::var_os("MUSIC_DATA_DIR").map(PathBuf::from),
+    ).map_err(std::io::Error::other)?;
+    #[cfg(target_os = "macos")]
+    let (resources, data_dir) = macos_paths(
+        app.path().resource_dir()?,
+        app.path().app_data_dir()?,
         std::env::var_os("MUSIC_DATA_DIR").map(PathBuf::from),
     ).map_err(std::io::Error::other)?;
     let assets_dir = if cfg!(debug_assertions) {
@@ -297,10 +321,10 @@ fn start(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         resources
     };
     if !assets_dir.join("index.html").is_file() {
-        return Err(std::io::Error::other("找不到 web 界面资源。请先完整解压 Portable ZIP，保留 exe 旁的 web 文件夹，不要直接从压缩包中运行。").into());
+        return Err(std::io::Error::other("找不到 web 界面资源。请完整解压应用；Windows 请保留 exe 旁的 web 文件夹，macOS 请保留完整的 .app。").into());
     }
     let store = Store::open(data_dir.clone()).map_err(|error| std::io::Error::other(
-        format!("无法打开便携数据目录：{error}。请将整个程序文件夹放在可写位置。")
+        format!("无法打开应用数据目录：{error}。请检查数据目录的写入权限。")
     ))?;
     let webview_data = data_dir.join("webview");
     std::fs::create_dir_all(&webview_data)?;
@@ -325,8 +349,9 @@ fn start(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 /// The script run before the page at every navigation: it marks the client and, at the first page
 /// of a WebView2 session, puts `preferences` (those saved last) where the page reads its own.
 fn initialization_script(preferences: &serde_json::Value) -> serde_json::Result<String> {
+    let platform = std::env::consts::OS;
     Ok(format!(
-        "Object.defineProperty(window, '__RHINE_DESKTOP__', {{ value: true }}); try {{ const session = '{}'; if (sessionStorage.getItem('rhine-desktop-session') !== session) {{ const saved = JSON.parse({}); if (saved) localStorage.setItem('rhine-music-preferences', JSON.stringify(saved)); sessionStorage.setItem('rhine-desktop-session', session); }} }} catch (error) {{ console.error('无法恢复播放器偏好', error); }}",
+        "Object.defineProperty(window, '__RHINE_PLATFORM__', {{ value: '{platform}' }}); Object.defineProperty(window, '__RHINE_DESKTOP__', {{ value: true }}); try {{ const session = '{}'; if (sessionStorage.getItem('rhine-desktop-session') !== session) {{ const saved = JSON.parse({}); if (saved) localStorage.setItem('rhine-music-preferences', JSON.stringify(saved)); sessionStorage.setItem('rhine-desktop-session', session); }} }} catch (error) {{ console.error('无法恢复播放器偏好', error); }}",
         uuid::Uuid::new_v4(), serde_json::to_string(&preferences.to_string())?
     ))
 }
@@ -349,25 +374,39 @@ fn open_main(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let deadline = Instant::now() + Duration::from_secs(15);
     let window = loop {
         let allowed_origin = origin.clone();
-        let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.clone()))
+        let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.clone()))
             .data_directory(webview_data.clone())
+            // WKWebView ignores data_directory on older macOS. Keep its web storage
+            // ephemeral so separate MUSIC_DATA_DIR profiles cannot share preferences.
+            // The native preferences.json is restored by initialization_script.
+            .incognito(cfg!(target_os = "macos"))
             .title("Rhine Music")
-            // The page draws its own title bar (src/window-frame.ts): no native one. The
-            // window keeps its resize borders, its shadow and Windows 11's rounded corners.
-            .decorations(false)
+            // A titled macOS window supplies native rounded corners. Its title bar is
+            // overlaid and traffic lights hidden below; the page keeps its own controls.
+            // Windows retains the existing undecorated frame.
+            .decorations(cfg!(target_os = "macos"))
+            .visible(!cfg!(target_os = "macos"))
             .shadow(true)
             .inner_size(1440.0, 900.0)
             .min_inner_size(640.0, 480.0)
             .center()
             .initialization_script(initialization.clone())
+            .on_page_load(|window, payload| {
+                if let Some(state) = window.app_handle().try_state::<DesktopState>() {
+                    let finished = matches!(payload.event(), tauri::webview::PageLoadEvent::Finished);
+                    let _ = rhine_music::runtime_events::append(&state.directory, &rhine_music::runtime_events::Record::page(finished));
+                }
+            })
             .on_navigation(move |url| url.origin().ascii_serialization() == allowed_origin)
             .on_new_window(|url, _| {
                 if matches!(url.scheme(), "http" | "https") {
                     let _ = webbrowser::open(url.as_str());
                 }
                 tauri::webview::NewWindowResponse::Deny
-            })
-            .build();
+            });
+        #[cfg(target_os = "macos")]
+        let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+        let built = builder.build();
         match built {
             Ok(window) => break window,
             Err(error) if Instant::now() < deadline => {
@@ -376,10 +415,22 @@ fn open_main(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 rhine_music::stale_webview::end_more(&webview_data);
             }
             Err(error) => {
-                return Err(format!("Rhine Music 的窗口（Microsoft Edge WebView2）没有打开：{error}。请稍后再打开 Rhine Music；如果仍然如此，请重新启动电脑。").into())
+                return Err(format!("Rhine Music 的窗口没有打开：{error}。请稍后再打开 Rhine Music；如果仍然如此，请重新启动电脑。").into())
             }
         }
     };
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSWindow, NSWindowButton};
+        // open_main runs on the main thread; the native pointer belongs to this live window.
+        let raw = window.ns_window()?;
+        let native = unsafe { raw.cast::<NSWindow>().as_ref() }.ok_or("无法取得 macOS 窗口")?;
+        for kind in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+            if let Some(button) = native.standardWindowButton(kind) { button.setHidden(true); }
+        }
+        window.show()?;
+        window.set_focus()?;
+    }
     watch_webview(&window);
     Ok(())
 }
@@ -556,6 +607,7 @@ fn main() {
             }
         }))
         .invoke_handler(tauri::generate_handler![
+            record_runtime_event,
             choose_music_folders,
             save_preferences,
             media_snapshot,
@@ -623,6 +675,23 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_data_stays_outside_the_application_bundle() {
+        let root = std::env::temp_dir();
+        let saved = root.join("Application Support/io.github.ccdr4gon.rhine-music");
+        for location in ["Applications", "Moved Apps"] {
+            let resources = root.join(location).join("Rhine Music.app/Contents/Resources");
+            let (web, data) = macos_paths(resources.clone(), saved.clone(), None).unwrap();
+            assert_eq!(web, resources.join("web"));
+            assert_eq!(data, saved);
+            assert_eq!(
+                macos_paths(resources.clone(), saved.clone(), Some(root.join("isolated"))).unwrap().1,
+                root.join("isolated")
+            );
+            assert!(macos_paths(resources, saved.clone(), Some(PathBuf::from("relative"))).is_err());
+        }
+    }
     use super::*;
     use serde_json::{json, Value};
 

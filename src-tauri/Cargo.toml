@@ -37,6 +37,11 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 # SQLite is compiled in ("bundled"); NetEase's local database is only ever opened read-only.
 rusqlite = { version = "0.40", default-features = false, features = ["bundled"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.4"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSRunningApplication", "NSWorkspace", "NSWindow", "NSButton", "NSControl", "NSView", "libc"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 base64 = "=0.22.1"
 # The WebView2 interfaces Tauri's webview hands out (the version wry already uses): main.rs watches

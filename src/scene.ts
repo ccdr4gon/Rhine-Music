@@ -4,10 +4,11 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { createArchiveLighting, type LightingLook } from "./archive-lighting";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { SSAOPass } from "three/addons/postprocessing/SSAOPass.js";
+import { configureAmbientOcclusionBuffers } from "./ao-buffers";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { SMAAPass } from "three/addons/postprocessing/SMAAPass.js";
 import { normalizeQuality, type RenderQuality } from "./render-quality";
-import { MultisampleRenderPass, applyAlbumPrintCoverage, applyTextureQuality, createQualityComposer, resizeQuality } from "./quality-renderer";
+import { MultisampleRenderPass, applyAlbumPrintCoverage, applyTextureQuality, configureFrostedTransmissionTarget, createQualityComposer, resizeQuality } from "./quality-renderer";
 import { CardAppearance } from "./appearance";
 import { configureInternalOptics } from "./internal-optics";
 import { DecryptionController } from "./decryption";
@@ -21,7 +22,7 @@ import { LANE_LABEL, LANE_PLANE, anchorLaneMatrix, convexHull, laneLabelRange, l
 import { LaneNameLayer } from "./lane-names";
 import { MUSIC_LENS, MusicCameraMotion, MusicPlacementMotion, MusicPresentation, musicLens, musicArchiveTracksSettled, musicCinematicPose, musicExtractionAnchor } from "./music-camera";
 import { MUSIC_CASE_ASSET } from "./music-case-asset";
-import { MUSIC_COVER, MUSIC_LABEL, MUSIC_MODEL, configureMusicGlass, isMusicShellSurface, musicAssemblyPart } from "./music-model";
+import { FROSTED_TRANSMISSION_SCALE, MUSIC_COVER, MUSIC_LABEL, MUSIC_MODEL, configureMusicGlass, isMusicShellSurface, musicAssemblyPart, shadeFrostedTransmission } from "./music-model";
 import { CASE_DETAIL, CASE_HARDWARE, caseDetailShader, createCaseDetailMaterial, mergeCaseDetail } from "./music-case-detail";
 import { splitThinFaces } from "./thin-face-geometry";
 import { configureThinFaceMaterial } from "./thin-face-material";
@@ -74,6 +75,10 @@ const ease = (t: number) => {
 // switches off instead of drawing the detail a second time.
 const FLUSH_DETAIL_LAYER = 1;
 class ShellAOPass extends SSAOPass {
+  constructor(...args: ConstructorParameters<typeof SSAOPass>) {
+    super(...args);
+    configureAmbientOcclusionBuffers(this);
+  }
   render(...args: Parameters<SSAOPass["render"]>) {
     // three copies the lens only when the pass is built or sized; the camera's changes every
     // frame (shelf, details, song scene) and with the window's aspect. Shade with this frame's.
@@ -305,6 +310,7 @@ export class ArchiveScene {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
+    configureFrostedTransmissionTarget(this.renderer, () => musicLibrary);
     this.sidePrograms = new SidePrograms(this.renderer);
     this.renderer.domElement.setAttribute(
       "aria-label",
@@ -424,6 +430,7 @@ export class ArchiveScene {
       if (o instanceof THREE.Mesh) meshes.push(o);
     });
     this.poolRows = musicLibrary ? MUSIC_LOOP_ROWS : LOOP_ROWS;
+    this.appearance.frostedTransmissionScale.value = musicLibrary ? FROSTED_TRANSMISSION_SCALE : 1;
     const count = LOOP_COLUMNS * this.poolRows;
     this.slotMatrices = new Float32Array(count * 16);
     this.slotHidden = new Uint8Array(count).fill(1);
@@ -490,7 +497,6 @@ export class ArchiveScene {
       if (name === "Carbon_Ink") continue;
       const split = musicLibrary ? splitThinFaces(geom) : { body: geom, strips: null };
       const parts = [split.body, ...(split.strips ? [split.strips] : [])];
-      if (musicLibrary) geom.dispose();
       for (const part of parts) {
         const selectedMesh = new THREE.Mesh(part, mat);
         selectedMesh.userData.surface = name;
@@ -513,6 +519,7 @@ export class ArchiveScene {
           "Optical_Diffuser",
         ].includes(name)
       ) {
+        if (musicLibrary) geom.dispose();
         this.appearance.register(name, mat);
         continue;
       }
@@ -564,22 +571,17 @@ export class ArchiveScene {
         const baseCompile = arrayMat.onBeforeCompile;
         arrayMat.onBeforeCompile = (shader, renderer) => {
           baseCompile.call(arrayMat, shader, renderer);
+          shadeFrostedTransmission(shader, this.appearance.frostedTransmissionScale);
           this.selectionLighting?.shade(shader, name);
         };
-        arrayMat.customProgramCacheKey = () => `music-guided-glass-${name}`;
+        arrayMat.customProgramCacheKey = () => `music-guided-glass-${name}-v3`;
       }
       this.appearance.register(name, mat, arrayMat);
-      for (const part of parts) {
-        const material = part === split.strips ? arrayMat.clone() : arrayMat;
-        if (part === split.strips) {
-          material.onBeforeCompile = arrayMat.onBeforeCompile;
-          material.customProgramCacheKey = arrayMat.customProgramCacheKey;
-          // Theme transitions animate the registered array material's colours;
-          // share those objects so the strips do not keep the day palette.
-          material.color = arrayMat.color;
-          material.attenuationColor = arrayMat.attenuationColor;
-          configureThinFaceMaterial(material);
-        }
+      // Music shelf instances rely on scene MSAA/SMAA over the complete unsplit
+      // shell; the lifted case and returning copies retain split thin-face strips.
+      const shelfParts = musicLibrary ? [geom] : parts;
+      for (const part of shelfParts) {
+        const material = arrayMat;
         const inst = new THREE.InstancedMesh(part, material, count);
         inst.userData.surface = name;
         inst.userData.thinFaceCoverage = part === split.strips;
@@ -1563,6 +1565,9 @@ export class ArchiveScene {
       false,
       this.scene,
     );
+    if (musicLibrary) {
+      this.renderer.transmissionResolutionScale = this.quality.transmission * FROSTED_TRANSMISSION_SCALE;
+    }
     this.ao.setSize(
       Math.max(1, Math.floor(dimensions.width * this.quality.aoResolution)),
       Math.max(1, Math.floor(dimensions.height * this.quality.aoResolution)),
@@ -2097,7 +2102,8 @@ export class ArchiveScene {
         this.dummy.updateMatrix();
         this.dummy.matrix.toArray(this.slotMatrices, i * 16);
       }
-      if (musicLibrary && this.covers) this.covers.setSlot(i, records[fileAtCell(cell)]);
+      if (musicLibrary && this.covers)
+        this.covers.setSlot(i, records[fileAtCell(cell)], Math.abs(lane - selectedLane) * 4 + Math.abs(row - selectedRow));
     }
     // The visible ones are packed into the instance buffer once the camera has settled.
     this.model.position.set(

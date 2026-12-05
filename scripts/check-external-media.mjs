@@ -606,7 +606,7 @@ test('a saved link is read as main.rs reads it, and the app saves the source and
   // The page saves both under those keys: its source on every load where it changed (dropping an
   // earlier build's mode) and on a switch, the link when it changes.
   const app = readFileSync(new URL('../src/music-app.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(app, /const earlierMode = Object\.hasOwn\(preferences, "playerMode"\);[\s\S]*if \(preferences\.source !== currentSource \|\| earlierMode \|\| retiredPlayer\) \{\n  preferences\.source = currentSource;\n  save\("rhine-music-preferences", preferences\);\n\}/);
+  assert.match(app, /const earlierMode = Object\.hasOwn\(preferences, "playerMode"\);[\s\S]*if \(preferences\.source !== currentSource \|\| earlierMode \|\| retiredPlayer \|\| earlierQueueSwitch\) \{\n  preferences\.source = currentSource;\n  save\("rhine-music-preferences", preferences\);\n\}/);
   assert.match(app, /preferences\.source = next;\n  savePrefs\(\);/);
   assert.match(app, /function rememberPlayer\(link: SourceLink \| null\) \{\n  preferences\.playerLink = link;\n  save\("rhine-music-preferences", preferences\);\n\}/);
   assert.equal(app.match(/playerLinks\(preferences\.playerLink, rememberPlayer\)/g)?.length, 2, 'the connection and the chooser remember alike');
@@ -933,7 +933,7 @@ test('the app keeps the players\' timeline, covers, focus and panel words in ste
   // ... written for the NetEase source seen last meanwhile, so a section first shown then is not blank.
   assert.match(app, /const shown = source \?\? \(held \? neteaseShownSource : undefined\);/);
   assert.match(app, /const queueKey = JSON\.stringify\(\[shown\?\.id, isNeteaseSource\(shown\),/);
-  assert.match(app, /: queueSettingMarkup\(shown, preferences\.neteaseQueue,/);
+  assert.match(app, /: queueSettingMarkup\(shown, netease\.queueStatus,/);
   // The native side: a failed enumeration keeps the sessions (their ids and covers); a cover goes
   // out only when the page does not hold it at its revision; the command takes what the page holds.
   const windowsMedia = read('src-tauri/src/media/windows_media.rs');
@@ -1009,38 +1009,38 @@ test('the playing song is NetEase\'s own ID when its debug port answers, otherwi
   assert.equal(queueTrackKey(undefined), '');
 });
 
-test('queue settings: display is opt-in, song switching names the debug port and offers a restart only when a probe found it closed', async () => {
+test('queue display has no switch on either platform; debug status and confirmed restart remain', async () => {
   const { queueSettingMarkup, queueControlStatus } = await import('../src/netease_music/connector/settings.ts');
   const netease = source('n', { player: 'netease' });
   const on = { available: true, status: 'ok', restart: false, state: 'on' };
   const closed = { available: false, status: '<none>', restart: true, state: 'closed' };
   const unprobed = { available: false, status: '正在检测网易云调试端口…', restart: false, state: 'probing' };
-  assert.equal(queueSettingMarkup(source('s'), true, '', on), '', 'only NetEase sources have a queue');
-  const hidden = queueSettingMarkup(netease, false, '<status>', on);
-  assert.match(hidden, /id="netease-queue" aria-describedby="netease-queue-note">/);
-  assert.match(hidden, /&lt;status&gt;/);
-  assert.match(hidden, /歌曲编号、歌名、歌手、专辑、时长和封面地址/, 'the consent names every field that is read');
-  assert.doesNotMatch(hidden, /网易云调试端口|data-debug-status|netease-restart-debug/, 'the port is used only with the queue shown');
-  const shown = queueSettingMarkup(netease, true, '', on);
-  assert.match(shown, /id="netease-queue" aria-describedby="netease-queue-note" checked>/);
-  // Each consent is folded under 说明 beside its switch, word for word (panel-rows.ts).
-  assert.match(shown, /<label for="netease-queue">显示网易云播放队列<\/label><button type="button" class="consent-toggle" data-action="consent-note" aria-expanded="false" aria-controls="netease-queue-note" aria-label="说明：显示网易云播放队列">说明<\/button>/);
-  assert.match(shown, /<div class="consent-note" id="netease-queue-note" hidden><p>读取网易云保存在本机的当前播放队列，仅取歌曲编号、歌名、歌手、专辑、时长和封面地址；/);
+  assert.equal(queueSettingMarkup(source('s'), '', on), '', 'only NetEase sources have a queue');
+  for (const kind of ['smtc', 'native']) {
+    const markup = queueSettingMarkup({...netease,kind}, '<status>', on);
+    assert.doesNotMatch(markup, /id="netease-queue"|显示网易云播放队列|开启队列/);
+    assert.match(markup, /&lt;status&gt;/);
+    assert.match(markup, /连接网易云后自动显示播放队列/);
+    assert.match(markup, /不读取账号、Cookie、播放历史或本地歌曲路径/);
+  }
+  const shown = queueSettingMarkup(netease, '', on);
+  assert.match(shown, /aria-label="说明：播放队列"/);
+  assert.match(shown, /读取网易云保存在本机的当前播放队列，仅取歌曲编号、歌名、歌手、专辑、时长和封面地址；/);
   assert.match(shown, /127\.0\.0\.1:9233/);
   assert.match(shown, /data-debug-restart hidden/, 'no restart button while the port answers');
   // The owner, 2026-10-09: "do not make this a setting option". The port is no switch: the panel says
   // what it is used for, with its status and the restart; no input, no saved key.
   assert.doesNotMatch(shown, /netease-control|neteaseControl|点 ▶ 时让网易云播放选中的歌/);
-  assert.equal((shown.match(/<input /g) || []).length, 2, 'the queue and the playlist columns, nothing else');
+  assert.equal((shown.match(/<input /g) || []).length, 1, 'only playlist columns remain optional');
   assert.match(shown, /<div class="consent-group external-debug-port"><div class="settings-row consent-row"><span class="consent-name"><span>调试端口<\/span><button type="button" class="consent-toggle" data-action="consent-note" aria-expanded="false" aria-controls="netease-debug-note" aria-label="说明：调试端口">说明<\/button><\/span><span class="port-state" data-debug-state="on" title="ok" role="status">已连接<\/span>/);
-  const absent = queueSettingMarkup(netease, true, '', closed);
+  const absent = queueSettingMarkup(netease, '', closed);
   assert.match(absent, /data-debug-restart><button id="netease-restart-debug" data-action="netease-restart-debug">/);
   // Its state in a word on its line, its full status under 说明 with the consent.
   assert.match(absent, /data-debug-state="closed" title="&lt;none&gt;" role="status">未开启<\/span>/);
   assert.match(absent, /<p class="consent-status" data-debug-status>&lt;none&gt;<\/p>/);
   assert.match(absent, /&lt;none&gt;/);
-  assert.match(queueSettingMarkup(netease, true, '', unprobed), /data-debug-restart hidden/, 'not before the port was actually asked');
-  assert.match(queueSettingMarkup(netease, true, '', unprobed), /data-debug-state="probing"[^>]*>正在检测…</);
+  assert.match(queueSettingMarkup(netease, '', unprobed), /data-debug-restart hidden/, 'not before the port was actually asked');
+  assert.match(queueSettingMarkup(netease, '', unprobed), /data-debug-state="probing"[^>]*>正在检测…</);
   assert.match(queueControlStatus({ available: false }), /未检测到网易云调试端口/);
   // The owner's play mode (2026-10-05): browsing never switches the song. Since 2026-10-08 the
   // selection plays by ▶ or P (the header's ring and Space pause or resume): the panel says so.
@@ -1463,10 +1463,10 @@ test('a NetEase picture is one picture on any of its image servers, and the shel
   // title, artist and column).
   assert.match(apply, /const anchor = hadAlbums && \(!playerCurrent \|\| !!netease\.shownQueue\(\) \|\| liveCard\) \? moved\(previousIndex\) : -1;/);
   assert.match(apply, /const bareKey = \(items: MusicAlbum\[\], groups: MusicGenre\[\]\) =>\s*JSON\.stringify\(\[items\.map\(\(a\) => \[a\.id, a\.title, a\.artist, a\.genreId\]\), groups\.map\(\(g\) => \[g\.id, g\.name\]\)\]\);/);
-  assert.match(apply, /if \(scene && ready && oldVisual !== visualKey\(albums, genres\) && anchor >= 0\) \{/);
-  assert.match(apply, /const target = selected;\s*selected = anchor;\s*scene\.relayout\(anchor\);\s*if \(target !== anchor\) select\(target\);\s*\} else if \(scene && ready && oldVisual !== visualKey\(albums, genres\)\) \{/);
+  assert.match(apply, /if \(scene && ready && !libraryRenderRetry && oldVisual !== visualKey\(albums, genres\) && anchor >= 0\) \{/);
+  assert.match(apply, /const target = selected;\s*selected = anchor;\s*scene\.relayout\(anchor\);\s*if \(target !== anchor\) select\(target\);\s*\} else if \(scene && ready && \(libraryRenderRetry \|\| oldVisual !== visualKey\(albums, genres\)\)\) \{/);
   assert.doesNotMatch(apply, /oldShape === shapeKey/, 'the same shape is no longer the only way to keep the shelf');
-  const keep = apply.slice(apply.indexOf('anchor >= 0) {'), apply.indexOf('} else if (scene && ready && oldVisual'));
+  const keep = apply.slice(apply.indexOf('anchor >= 0) {'), apply.indexOf('} else if (scene && ready && (libraryRenderRetry'));
   assert.doesNotMatch(keep, /refreshLibrary|presentation\.reset\(\)|\.hide\(true\)|libraryRebuilding = true/, 'nothing is torn down');
   // A selection on its way, and a hop waiting for one, keep their song.
   assert.match(keep, /const index = moved\(pending\.index\);\s*if \(index >= 0\) presentation\.pendingSelection = \{ \.\.\.pending, index, navigation: undefined \};\s*else presentation\.pendingSelection = undefined;/);
@@ -1492,11 +1492,8 @@ test('playlist columns are on by default once the queue is shown, say what is re
   const { queueSettingMarkup } = await import('../src/netease_music/connector/settings.ts');
   const netease = source('n', { player: 'netease' });
   const control = { enabled: true, available: true, status: 'ok', restart: false, state: 'on' };
-  // The queue itself stays opt-in; its consent says that playlist columns come with it.
-  const hidden = queueSettingMarkup(netease, false, '', control);
-  assert.doesNotMatch(hidden, /netease-playlists/, 'offered only with the queue shown');
-  assert.match(hidden, /打开后默认同时按歌单分列（读取本机歌单，见下方），可单独关闭。/);
-  const on = queueSettingMarkup(netease, true, '', control);
+  const on = queueSettingMarkup(netease, '', control);
+  assert.match(on, /默认同时按歌单分列（读取本机歌单，见下方），可单独关闭。/);
   assert.match(on, /id="netease-playlists" aria-describedby="netease-playlists-note" checked>/, 'on unless switched off');
   assert.match(on, /<label for="netease-playlists">按歌单分列<\/label>[\s\S]*?<p>默认打开。/);
   for (const said of [/webdb\.dat，只读/, /你创建的歌单（含“我喜欢的音乐”）/, /编号、名称、歌曲数与封面地址/, /编号、歌名、歌手、专辑、时长和封面地址/, /来源歌单编号与名称/, /列旁标出歌单名称/, /其余各列里点一首歌的 ▶，网易云从这首歌开始播放那个歌单（见上方的网易云调试端口）/, /不读取收藏的歌单、账号、Cookie 或播放历史/, /Rhine 不保存歌单名称和歌曲列表/, /封面图片从网易云公开图片服务器加载，会留在界面缓存里/])
@@ -1505,10 +1502,10 @@ test('playlist columns are on by default once the queue is shown, say what is re
   // playlist, and the port's consent names that third action, what it changes and what NetEase is given.
   assert.doesNotMatch(on, /只供浏览|不会切歌/);
   assert.match(on, /点其他歌单里一首歌的 ▶（同样可按 P、打开详情），让网易云从这首歌开始播放这个歌单，与在网易云的歌单里双击这首歌相同：网易云的播放队列换成这个歌单，歌单的编号与名称交给网易云作为队列的来源。/);
-  const off = queueSettingMarkup(netease, true, '<q>', control, { enabled: false, status: '<3 lists>' });
+  const off = queueSettingMarkup(netease, '<q>', control, { enabled: false, status: '<3 lists>' });
   assert.match(off, /id="netease-playlists" aria-describedby="netease-playlists-note"><\/div>/);
   assert.match(off, /data-playlist-status role="status"><\/p>/, 'no status while it is off');
-  assert.match(queueSettingMarkup(netease, true, '', control, { enabled: true, status: '<3 lists>' }), /data-playlist-status role="status">&lt;3 lists&gt;<\/p>/);
+  assert.match(queueSettingMarkup(netease, '', control, { enabled: true, status: '<3 lists>' }), /data-playlist-status role="status">&lt;3 lists&gt;<\/p>/);
   // There is one way to show the names (flat text at fixed places over the shelf): no style to choose.
   for (const markup of [on, off]) assert.doesNotMatch(markup, /netease-lane-labels|歌单名称的样式|文字标签|<select/);
   // The preference: a new key, so the old default (off, saved with every preference) does not outlive the new one.
@@ -1517,8 +1514,8 @@ test('playlist columns are on by default once the queue is shown, say what is re
   assert.match(app, /playlistColumns: true,/);
   assert.match(app, /for \(const key of \["laneLabels", "laneNameStyle", "neteasePlaylists", "neteaseControl"\]\) delete \(preferences as Record<string, unknown>\)\[key\];/);
   for (const source of [app, session]) assert.doesNotMatch(source, /preferences\.neteasePlaylists|laneNameStyle =|netease-lane-labels/);
-  // The queue itself stays off until switched on.
-  assert.match(app, /neteaseQueue: false,/);
+  assert.doesNotMatch(app, /neteaseQueue:\s*(?:true|false)|preferences\.neteaseQueue|el\.id === "netease-queue"/);
+  assert.doesNotMatch(session, /neteaseQueue|queueSwitched/);
 });
 
 test('the playlist port asks the native side with the last stamp and nothing else, and only in the client', async () => {
@@ -1551,7 +1548,7 @@ test('the playlist port asks the native side with the last stamp and nothing els
   assert.doesNotMatch(app, /nativeQueuePort|nativePlaylistPort|nativeDebugPort|\.queue\.read\(/, 'the app reads NetEase only through its session');
 });
 
-test('the NetEase session reads each thing only with its switch on, and only for a selected NetEase source', async () => {
+test('NetEase automatically reads its queue despite legacy false; other sources and disconnect read nothing', async () => {
   const { NeteaseSession } = await import('../src/netease_music/connector/session.ts');
   const reads = [];
   const ports = {
@@ -1572,13 +1569,7 @@ test('the NetEase session reads each thing only with its switch on, and only for
     selected: () => cursor, navigationSelection: () => cursor, canFollow: () => false, follow() {}, songChanged() {}, jumpChanged() {},
     confirmSoon() {}, async refresh() {}, notify() {},
   }, ports);
-  // The queue switch is off (its default): nothing of NetEase is read.
-  await session.refresh();
-  assert.deepEqual(reads, []);
-  assert.equal(session.shownQueue(), undefined);
-  assert.equal(session.playback(connection.selected), 'playing', 'Windows\' word while the port is not asked');
-  // Switched on: the queue (with its source playlist, playlist columns being on by default), the playlists, the port.
-  preferences.neteaseQueue = true;
+  // Even a legacy saved false cannot prevent automatic queue/port reads.
   await session.refresh();
   assert.deepEqual(reads, [['queue', null, true], ['playlists', null], ['debug']]);
   assert.deepEqual(session.shownQueue().tracks.map(track => track.id), ['1', '2']);
@@ -1608,14 +1599,18 @@ test('the NetEase session reads each thing only with its switch on, and only for
   assert.equal(session.externalQueue, undefined);
   assert.deepEqual(session.debugState, { available: false });
   assert.equal(session.queueSongToPlay(), undefined, 'no queue, no port, no song to play');
-  // NetEase again with its queue switched off: nothing is read, the port neither.
+  // NetEase again: the legacy false is still ignored, without a settings interaction.
   assert.equal(connection.select('n1'), true);
   preferences.neteaseQueue = false;
   reads.length = 0;
   await session.refresh();
-  assert.deepEqual(reads, [], 'neteaseQueue');
-  assert.deepEqual(session.debugState, { available: false });
-  assert.equal(session.portBlock(), 'probing', 'never asked since');
+  assert.deepEqual(reads, [['queue', null, false], ['debug']]);
+  assert.equal(session.queueControl().available, true);
+  connection.disconnect();
+  reads.length = 0;
+  await session.refresh();
+  assert.deepEqual(reads, []);
+  assert.equal(session.shownQueue(), undefined);
 });
 
 test('NetEase is restarted only from the panel button\'s second click, never by a poll or by the session itself', async () => {
@@ -1624,9 +1619,45 @@ test('NetEase is restarted only from the panel button\'s second click, never by 
   const session = readFileSync(new URL('../src/netease_music/connector/session.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   assert.equal((session.match(/\.debug\.restart\(/g) || []).length, 1, 'one place in the session asks for the restart');
   assert.match(session, /\n  async restart\(\) \{\n    this\.debugRestarting = true;\n    try \{\n      await this\.ports\.debug\.restart\(\);/);
-  assert.equal((app.match(/netease\.restart\(/g) || []).length, 1, 'one place in the app starts it');
+  assert.equal((app.match(/netease\.restart\(/g) || []).length, 2, 'Windows and Mac each have one explicit confirmed entry');
   assert.match(app, /case "netease-restart-debug":\s*if \(netease\.debugRestarting\) break;\s*if \(target\.dataset\.confirm !== "true"\) \{[^}]*break;\s*\}\s*void netease\.restart\(\)/, 'only after the second, confirming click');
+  assert.match(app, /case "mac-netease-connect":\s*if \(!isMacDesktop \|\| netease\.debugRestarting\) break;\s*if \(target\.dataset\.confirm !== "true"\) \{[^}]*break;\s*\}/, 'Mac also requires a second click and does not restart while busy');
+  const mac = app.slice(app.indexOf('case "mac-netease-connect":'), app.indexOf('case "netease-restart-debug":'));
+  assert.match(mac, /await netease\.restart\(\);[\s\S]*await connection\.refresh\(false\);[\s\S]*connection\.select\(source\.id\)/, 'explicit Mac restart waits for the native readiness check then reconnects only NetEase');
   assert.doesNotMatch(app, /nativeDebugPort|\.debug\.restart\(/, 'the app reaches the port only through the session');
+});
+
+test('Mac queue and port are automatically read without any queue preference', async () => {
+  const { NeteaseSession } = await import('../src/netease_music/connector/session.ts');
+  const selected = netease('mac', {kind:'native'});
+  const reads = [];
+  const ports = {
+    queue: { async read() { reads.push('queue'); return {status:'queue',stamp:'mac',tracks:[laneTrack(1)],truncated:false}; } },
+    playlists: { async read() { throw new Error('Mac does not read full playlists'); } },
+    debug: { async state() { reads.push('debug'); return {available:true,trackId:'1',playback:'paused'}; } },
+  };
+  const media = { selected, unread:false };
+  const session = new NeteaseSession({media, preferences:{playlistColumns:false}},ports);
+  assert.equal(session.queueControl().state,'probing');
+  await session.refresh();
+  assert.deepEqual(reads,['queue','debug']);
+  assert.equal(session.queueControl().state,'on');
+  assert.equal(session.shownQueue().tracks.length,1);
+});
+
+test('queue preference migration removes only the retired flag and triggers persistence', async () => {
+  const {readFileSync} = await import('node:fs');
+  const app=readFileSync(new URL('../src/music-app.ts',import.meta.url),'utf8');
+  const match=app.match(/const earlierQueueSwitch = Object\.hasOwn\(preferences, "neteaseQueue"\);\ndelete \(preferences as Record<string, unknown>\)\.neteaseQueue;/);
+  assert.ok(match);
+  const migrate=new Function('preferences',match[0].replace('(preferences as Record<string, unknown>)','preferences')+'return earlierQueueSwitch;');
+  for(const old of [true,false,null]) {
+    const prefs={neteaseQueue:old,theme:'night',playlistColumns:false,volume:0.31,playerLink:{player:'netease'}};
+    assert.equal(migrate(prefs),true);
+    assert.deepEqual(prefs,{theme:'night',playlistColumns:false,volume:0.31,playerLink:{player:'netease'}});
+    assert.equal(migrate(prefs),false);
+  }
+  assert.match(app,/if \(preferences\.source !== currentSource \|\| earlierMode \|\| retiredPlayer \|\| earlierQueueSwitch\)/);
 });
 
 test('the NetEase session follows the playing song in the queue\'s own column and never pulls a browsing user back', async () => {
@@ -1901,12 +1932,11 @@ test('why ▶ cannot ask NetEase now is a reason the user can change, read from 
     await session.refresh();
     assert.equal(session.portBlock(), 'error', 'answering with an error');
     broken = false;
-    // The queue switched off and on again: the port is asked afresh. It has no switch of its own (the
-    // owner, 2026-10-09: "do not make this a setting option"); the queue's is the only one.
-    preferences.neteaseQueue = false;
+    // Reconnecting asks afresh; no settings switch is needed.
+    connection.disconnect();
     await session.refresh();
     assert.equal(session.portBlock(), 'probing');
-    preferences.neteaseQueue = true;
+    connection.select('n1');
     debug = { ...debug, available: true };
     await session.refresh();
     assert.equal(session.portBlock(), undefined);
@@ -2447,9 +2477,10 @@ test('the module folders keep their dependency rules', async () => {
   // media::player_source): nothing QQ-specific is read or sent from the shared worker.
   const qqUses = new Set([...code(readFileSync(path.join(rust, 'media.rs'), 'utf8')).matchAll(/crate::qq_music::[\w:]+/g)].map(match => match[0]));
   assert.deepEqual([...qqUses].sort(), ['crate::qq_music::PLAYER', 'crate::qq_music::connector::is_app', 'crate::qq_music::data::now_playing']);
-  // NetEase's the same way: recognised, marked and named there (2026-10-06), nothing else of it.
+  // Mac has no SMTC provider: shared media dispatches to the source-owned Mac connector.
+  // All NetEase implementation and process control still live within its source module.
   const neteaseUses = new Set([...code(readFileSync(path.join(rust, 'media.rs'), 'utf8')).matchAll(/crate::netease_music::[\w:]+/g)].map(match => match[0]));
-  assert.deepEqual([...neteaseUses].sort(), ['crate::netease_music::NAME', 'crate::netease_music::PLAYER', 'crate::netease_music::connector::is_app', 'crate::netease_music::connector::is_program']);
+  assert.deepEqual([...neteaseUses].sort(), ['crate::netease_music::NAME', 'crate::netease_music::PLAYER', 'crate::netease_music::connector::is_app', 'crate::netease_music::connector::is_program', 'crate::netease_music::connector::macos::control', 'crate::netease_music::connector::macos::snapshot']);
   assert.doesNotMatch(code(readFileSync(path.join(rust, 'media', 'windows_media.rs'), 'utf8')), /qq_music|qqmusic/i, 'media/windows_media.rs');
 });
 
@@ -2502,7 +2533,7 @@ test('an in-flight playlist switch retains a temporarily missing or empty queue,
   reply={status:'queue',stamp:'again',tracks:[laneTrack(1)],source:{id:'1',name:'Alpha'},truncated:false};await session.refresh();
   session.forgetQueueJumps();await session.playQueueSong(request);now+=16000;reply={status:'missing'};await session.refresh();assert.equal(session.externalQueue,undefined,'bounded by the existing 15 second request');
   reply={status:'queue',stamp:'final',tracks:[laneTrack(1)],source:{id:'1',name:'Alpha'},truncated:false};await session.refresh();
-  session.forgetQueueJumps();await session.playQueueSong(request);preferences.neteaseQueue=false;await session.refresh();assert.equal(session.externalQueue,undefined,'turning the queue off takes effect immediately');
+  session.forgetQueueJumps();await session.playQueueSong(request);connection.disconnect();await session.refresh();assert.equal(session.externalQueue,undefined,'disconnecting takes effect immediately');
   assert.equal(plays.length,3,'no extra playback command was introduced');
 });
 

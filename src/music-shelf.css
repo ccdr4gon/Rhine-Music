@@ -123,8 +123,47 @@
 .music-app .shelf-play {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 18px;
   min-width: 0;
+}
+.music-app .shelf-transport {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  flex: none;
+}
+.music-app .shelf-skip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  width: 14px;
+  height: 28px;
+  color: var(--muted);
+  transition: color 120ms ease, opacity 120ms ease;
+}
+.music-app .shelf-skip::after {
+  content: "";
+  position: absolute;
+  inset: -6px -10px;
+}
+.music-app .shelf-skip:not(:disabled, [aria-disabled="true"]):hover {
+  color: var(--ink);
+}
+.music-app .shelf-skip .skip-bar {
+  width: 2.5px;
+  height: 13px;
+}
+.music-app .shelf-skip .skip-tri {
+  border-top-width: 6.5px;
+  border-bottom-width: 6.5px;
+}
+.music-app .shelf-skip .skip-left {
+  border-right-width: 10.5px;
+}
+.music-app .shelf-skip .skip-right {
+  border-left-width: 10.5px;
 }
 .music-app .play-ring-big {
   width: 42px;
@@ -459,6 +498,9 @@
   .music-app .music-keyhint .hint-pause {
     border-right-color: currentColor;
   }
+  .music-app .shelf-skip {
+    background: ButtonFace;
+  }
 }
 
 /* ---- the selection bracket: four squares on the lifted case's box ------------------------ */
@@ -641,7 +683,27 @@
     height: 49px;
   }
   .music-app[data-layout="desktop"] .shelf-play {
-    gap: 16px;
+    gap: 20px;
+  }
+  .music-app[data-layout="desktop"] .shelf-transport {
+    gap: 26px;
+  }
+  .music-app[data-layout="desktop"] .shelf-skip {
+    width: 16px;
+    height: 32px;
+  }
+  .music-app[data-layout="desktop"] .shelf-skip .skip-bar {
+    height: 15px;
+  }
+  .music-app[data-layout="desktop"] .shelf-skip .skip-tri {
+    border-top-width: 7.5px;
+    border-bottom-width: 7.5px;
+  }
+  .music-app[data-layout="desktop"] .shelf-skip .skip-left {
+    border-right-width: 12px;
+  }
+  .music-app[data-layout="desktop"] .shelf-skip .skip-right {
+    border-left-width: 12px;
   }
   .music-app[data-layout="desktop"] .shelf-play-note,
   .music-app[data-layout="desktop"] .shelf-play-status {
@@ -754,6 +816,9 @@
 .music-app[data-layout="compact"] .shelf-actions {
   margin-top: 20px;
 }
+.music-app[data-layout="compact"] .shelf-transport {
+  gap: 18px;
+}
 .music-app[data-layout="compact"] .album-callout > .playlist-drum {
   margin-top: 24px;
 }
@@ -788,6 +853,9 @@
 }
 .music-app[data-layout="portrait"] .shelf-actions {
   margin-top: 16px;
+}
+.music-app[data-layout="portrait"] .shelf-transport {
+  gap: 18px;
 }
 .music-app[data-layout="portrait"] .album-callout > .playlist-drum {
   margin-top: 16px;

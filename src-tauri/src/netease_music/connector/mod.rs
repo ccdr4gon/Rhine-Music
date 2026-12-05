@@ -2,6 +2,8 @@
 //! media keys while it has none (Windows only; every connection needs the user's consent to
 //! the keys), and its local debugging port.
 pub mod debug_port;
+#[cfg(target_os = "macos")]
+pub mod macos;
 #[cfg(target_os = "windows")]
 pub(crate) mod window;
 

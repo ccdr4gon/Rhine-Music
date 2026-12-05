@@ -67,28 +67,30 @@ test('a mutator forces one draw; input wakes the next frame without forcing a dr
   time += 1 / 240;
   assert.equal(pacing.due(time), false, 'resting: waits for its slot');
   pacing.wake();
+  assert.equal(pacing.nextFrameAt(), 0, 'input cancels the rest deadline');
   assert.equal(pacing.due(time + 1 / 240), true, 'input: updates at once');
   pacing.begin(); pacing.value(0);
   assert.equal(pacing.needsDraw(), false, 'nothing moved: nothing to draw');
   pacing.finish(time + 1 / 240, false, true);
   pacing.invalidate();
+  assert.equal(pacing.nextFrameAt(), 0, 'an animation/state change cancels the rest deadline');
   assert.equal(pacing.due(time + 2 / 240), true);
   pacing.begin(); pacing.value(0);
   assert.equal(pacing.needsDraw(), true, 'theme, quality or size changed outside the description');
   assert.equal(woken, 2, 'a waiting host loop is resumed both times');
 });
 
-test('a host may wait until just after the slot, and waiting does not skew the display rate', () => {
+test('a host requests before the slot, and waiting does not skew the display rate', () => {
   const pacing = new FramePacing();
   run(pacing, { hz: 240, seconds: 0.5, resting: false, inputs: t => [t] });
   pacing.begin(); pacing.value(1); pacing.finish(0.5, pacing.needsDraw(), true);
   const at = pacing.nextFrameAt();
-  assert.ok(Math.abs(at - (0.5 + 4.25 / 240)) < 1e-9, 'requested a quarter frame after the fourth display frame began');
+  assert.ok(Math.abs(at - (0.5 + 3.5 / 240)) < 1e-9, 'requested half a display frame before the fourth frame');
   pacing.waited();
   // The host's frame after a wait is stamped with that display frame.
   assert.equal(pacing.due(0.5 + 4 / 240), true);
   pacing.begin(); pacing.value(1); pacing.finish(0.5 + 4 / 240, pacing.needsDraw(), true);
-  assert.ok(Math.abs(pacing.nextFrameAt() - (0.5 + 8.25 / 240)) < 1e-9, 'the 16.7 ms gap was not taken as the refresh interval');
+  assert.ok(Math.abs(pacing.nextFrameAt() - (0.5 + 7.5 / 240)) < 1e-9, 'the 16.7 ms gap was not taken as the refresh interval');
   const sixty = new FramePacing();
   run(sixty, { hz: 60, seconds: 0.5 });
   assert.equal(sixty.nextFrameAt(), 0, 'a 60 Hz display needs every frame: no wait');
@@ -125,7 +127,7 @@ test('the empty page is not drawn again: hidden cases drifting are not part of t
 // for from a timer between two display frames runs at once, stamped with the earlier one (as
 // WebView2 does: stamped), or, in an engine that does not, at the next display frame. The scene
 // rests after `motion` seconds; its slow idle drift changes the picture on every update.
-function loop({ hz, cap = 0, motion = 1, seconds = 3, stamped = true, work = 0.0015 }) {
+function loop({ hz, cap = 0, motion = 1, seconds = 3, stamped = true, work = 0.0015, timerDelay = 0 }) {
   const frame = 1 / hz, pacing = new FramePacing(), limit = new FrameCap();
   limit.set(cap);
   const after = (t) => (Math.floor(t / frame + 1e-9) + 1) * frame;
@@ -135,21 +137,23 @@ function loop({ hz, cap = 0, motion = 1, seconds = 3, stamped = true, work = 0.0
   const count = (stamp, key) => {
     for (const [name, [from, to]] of Object.entries(windows)) if (stamp >= from && stamp < to) counts[name][key]++;
   };
-  let next = [0, 0];
+  let next = [0, 0], notBefore = 0;
   // waitForFrame(at): a timer, or the next display frame when that is less than a display frame away.
   const waitFor = (atMs, now, stamp) => {
     const at = atMs / 1000;
+    notBefore = at;
     if (at - now > Math.max(0.001, pacing.displayFrame())) {
       pacing.waited();
-      next = stamped ? [at, atOrBefore(at)] : [after(at), after(at)];
-    } else next = [after(stamp), after(stamp)];
+      const delivered = at + timerDelay;
+      next = stamped ? [delivered, atOrBefore(delivered)] : [after(delivered), after(delivered)];
+    } else next = [after(Math.max(now, stamp)), after(Math.max(now, stamp))];
   };
   while (next[0] < seconds) {
     const [now, stamp] = next;
     count(stamp, 'wakes');
-    if (!limit.admit(stamp * 1000)) {
+    if (stamp < notBefore || !limit.admit(stamp * 1000)) {
       pacing.skip(stamp);
-      waitFor(limit.next, now, stamp);
+      waitFor(Math.max(notBefore * 1000, limit.next), now, stamp);
       continue;
     }
     if (pacing.due(stamp)) {
@@ -197,6 +201,7 @@ test('帧率上限 against the display: moving at most the cap, resting never mo
       if (cap < hz) assert.ok(capped.moving >= cap * 0.85, label);
       // The major finding of the review: 90 on 240 Hz rested at 90 a second, against 60 without a cap.
       assert.ok(capped.resting <= Math.min(free.resting, cap) + 1, label);
+      assert.ok(capped.resting >= Math.min(free.resting, cap) - 1, label);
       // A frame held back only measures the display: the rest cadence still knows the display's frame.
       assert.ok(Math.abs(capped.displayFrame - 1 / hz) < 1e-6, `${label}: display frame ${(capped.displayFrame * 1000).toFixed(2)} ms`);
       // The loop does not wake on display frames it then throws away: at most twice per run, never
@@ -208,13 +213,111 @@ test('帧率上限 against the display: moving at most the cap, resting never mo
 });
 
 test('帧率上限 in an engine whose frames asked for between display frames wait for the next one', () => {
-  for (const hz of [240, 144, 60]) {
+  for (const hz of [240, 165, 144, 120, 60]) {
     const free = loop({ hz, stamped: false });
+    const restingRate = hz / Math.max(1, Math.floor(hz / 60 + 0.05));
+    assert.ok(Math.abs(free.resting - restingRate) <= 1, `${hz} Hz: ${free.resting} resting, expected ${restingRate}`);
     for (const cap of [144, 120, 90, 60, 30]) {
       const capped = loop({ hz, cap, stamped: false });
       const label = `${cap} on ${hz} Hz: moving ${capped.moving.toFixed(1)}/s, resting ${capped.resting.toFixed(1)}/s; no cap ${free.resting.toFixed(1)}`;
       assert.ok(capped.moving <= Math.min(cap, hz) * 1.02 + 1, label);
+      assert.ok(capped.moving >= Math.min(cap, hz) * 0.85, label);
       assert.ok(capped.resting <= Math.min(free.resting, cap) + 1, label);
+      assert.ok(capped.resting >= Math.min(free.resting, cap) - 1, label);
     }
   }
+});
+
+test('120 Hz resting remains 60 fps in both engines, with timer jitter and time spent doing work', () => {
+  for (const stamped of [true, false]) {
+    for (const work of [0, 0.0015, 0.005]) {
+      for (const timerDelay of [0, 0.0005, 0.0015, 0.003]) {
+        for (const cap of [0, 90, 120, 144]) {
+          const result = loop({ hz: 120, cap, stamped, work, timerDelay });
+          assert.ok(Math.abs(result.resting - 60) <= 1, JSON.stringify({ stamped, work, timerDelay, cap, result }));
+        }
+      }
+    }
+  }
+});
+
+test('early stamped RAF does not consume a cap slot before the resting scene can update', () => {
+  // A 240 Hz display, 90 fps cap, idle scene: an early callback at frame three
+  // must not push the cap's deadline past the desired fourth display frame.
+  const cap = new FrameCap();
+  cap.set(90);
+  assert.equal(cap.admit(0), true);
+  const notBefore = 3.5 * 1000 / 240;
+  const early = 3 * 1000 / 240;
+  const dueBefore = cap.next;
+  const accepted = early >= notBefore && cap.admit(early);
+  assert.equal(accepted, false);
+  assert.equal(cap.next, dueBefore);
+  assert.equal(cap.admit(4 * 1000 / 240), true);
+  for (const stamped of [true, false]) {
+    const result = loop({ hz: 240, cap: 90, stamped });
+    assert.ok(Math.abs(result.resting - 60) <= 1, JSON.stringify({ stamped, result }));
+    assert.ok(result.restingWakes <= 121, 'at most one early callback per resting update');
+  }
+});
+
+test('music host preserves a timer deadline, rejects early stamps before the cap, and cancels waits on input', () => {
+  const app = readFileSync(new URL('../src/music-app.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const host = app.slice(app.indexOf('function scheduleFrame()'), app.indexOf('async function start()'));
+  assert.match(host, /ms < frameNotBefore \|\| !frameCap\.admit\(ms\)/);
+  const request = host.slice(host.indexOf('function requestFrame()'), host.indexOf('function frame('));
+  assert.match(request, /clearTimeout\(frameTimer\)/);
+  assert.match(request, /frameNotBefore = 0/);
+  assert.match(request, /if \(!frameRequest\) scheduleFrame\(\)/);
+  const wait = host.slice(host.indexOf('function waitForFrame('));
+  assert.match(wait, /frameNotBefore = at/);
+  assert.match(wait, /if \(!frameRequest\) scheduleFrame\(\)/);
+  assert.doesNotMatch(wait, /setTimeout\(requestFrame|frameNotBefore = 0/);
+});
+
+test('actual host scheduling wakes immediately on input and keeps only one RAF, even after its timer fires', () => {
+  const app = readFileSync(new URL('../src/music-app.ts', import.meta.url), 'utf8');
+  // Execute the small scheduling functions themselves with deterministic browser clocks.
+  const scheduling = app.slice(app.indexOf('function scheduleFrame()'), app.indexOf('function frame(ms:'));
+  const waiting = app.slice(app.indexOf('function waitForFrame('), app.indexOf('async function start()'))
+    .replace('at: number', 'at');
+  const timers = new Map(), frames = new Map();
+  let serial = 0, now = 0;
+  const host = new Function('window', 'requestAnimationFrame', 'performance', 'scene', `
+    let frameTimer=0, frameRequest=0, frameToken=0, frameNotBefore=0;
+    const delivered=[];
+    function frame(ms) { frameRequest=0; delivered.push({ms, notBefore:frameNotBefore}); }
+    ${scheduling}
+    ${waiting}
+    return {waitForFrame, requestFrame, delivered};
+  `)({
+    setTimeout(fn) { timers.set(++serial, fn); return serial; },
+    clearTimeout(id) { timers.delete(id); },
+  }, fn => { frames.set(++serial, fn); return serial; }, { now: () => now },
+  { displayFrame: 1 / 240, frameWaited() {} });
+  const fire = (callbacks, at) => {
+    const [id, callback] = callbacks.entries().next().value;
+    callbacks.delete(id);
+    now = at;
+    callback(at);
+  };
+  host.waitForFrame(15);
+  assert.equal(timers.size, 1);
+  host.requestFrame();
+  host.requestFrame();
+  assert.equal(timers.size, 0, 'input cancels the timer');
+  assert.equal(frames.size, 1, 'repeated wakes share one pending RAF');
+  fire(frames, 4);
+  assert.deepEqual(host.delivered, [{ ms: 4, notBefore: 0 }]);
+  host.waitForFrame(20);
+  fire(timers, 20);
+  assert.equal(frames.size, 1);
+  fire(frames, 16);
+  assert.equal(host.delivered.at(-1).notBefore, 20, 'a timer keeps the deadline even for an early stamp');
+  host.waitForFrame(40);
+  fire(timers, 40);
+  host.requestFrame();
+  assert.equal(frames.size, 1, 'input also reuses the RAF that the timer already requested');
+  fire(frames, 36);
+  assert.equal(host.delivered.at(-1).notBefore, 0, 'input cancels the pending RAF deadline');
 });

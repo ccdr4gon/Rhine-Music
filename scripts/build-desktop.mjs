@@ -3,10 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packagePortable } from './package-portable.mjs';
+import { packageMacOS } from './package-macos.mjs';
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-if (process.platform !== 'win32' || process.arch !== 'x64') {
-  throw new Error('当前 Portable 构建只支持 Windows x64。');
+const macOS = process.platform === 'darwin';
+if (!(macOS && ['arm64', 'x64'].includes(process.arch)) && !(process.platform === 'win32' && process.arch === 'x64')) {
+  throw new Error('构建支持 Windows x64 和 macOS arm64 / x64。');
 }
 if (process.argv.length > 2) {
   throw new Error('desktop:build 只生成 Portable ZIP，不接受安装器或自定义打包参数。');
@@ -30,7 +32,9 @@ for (const [source, destination] of remaps) {
 try {
   await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [
-      path.join(project, 'node_modules/@tauri-apps/cli/tauri.js'), 'build', '--no-bundle', '--', '--locked',
+      path.join(project, 'node_modules/@tauri-apps/cli/tauri.js'), 'build',
+      ...(macOS ? ['--config', 'src-tauri/tauri.macos.conf.json', '--bundles', 'app'] : ['--no-bundle']),
+      '--', '--locked',
     ], {
       cwd: project, stdio: 'inherit', windowsHide: true,
       env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f') },
@@ -38,8 +42,8 @@ try {
     child.once('error', reject);
     child.once('exit', code => code === 0 ? resolve() : reject(new Error(`客户端编译失败 (${code})`)));
   });
-  const result = await packagePortable(project);
-  console.log(`Portable ZIP: ${result.archive} (${(result.bytes / 1024 / 1024).toFixed(2)} MiB)`);
+  const result = await (macOS ? packageMacOS(project) : packagePortable(project));
+  console.log(`ZIP: ${result.archive} (${(result.bytes / 1024 / 1024).toFixed(2)} MiB)`);
   console.log(`SHA256: ${result.sha256}`);
 } catch (error) {
   console.error(error.message);

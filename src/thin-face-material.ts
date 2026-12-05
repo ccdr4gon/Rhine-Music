@@ -137,6 +137,15 @@ export function configureThinFaceMaterial(material: THREE.MeshPhysicalMaterial) 
     shader.vertexShader = declarations + vertex + shader.vertexShader;
     shader.vertexShader = shader.vertexShader.replace("#include <project_vertex>", project);
     shader.fragmentShader = declarations + fragment + shader.fragmentShader;
+    // The support quad extends beyond the strip's finite filter footprint. Those
+    // pixels have exactly zero alpha and never write depth; discard them before
+    // the physical lighting/transmission work, not after shading invisible glass.
+    // No epsilon: every positive coverage, however small, keeps the same colour.
+    shader.fragmentShader = shader.fragmentShader.replace("#include <clipping_planes_fragment>", `
+      #include <clipping_planes_fragment>
+      float rhineCoverage = rhineFaceCoverage();
+      if (rhineCoverage <= 0.0) discard;
+    `);
     shader.fragmentShader = shader.fragmentShader.replace("#include <normal_fragment_begin>", `
       #include <normal_fragment_begin>
       if (vRhineValid > 0.5) {
@@ -151,9 +160,9 @@ export function configureThinFaceMaterial(material: THREE.MeshPhysicalMaterial) 
     // pixel coverage here; multiplying by transmissionAlpha again fades twice.
     shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", `
       #include <opaque_fragment>
-      gl_FragColor.a = opacity * rhineFaceCoverage();
+      gl_FragColor.a = opacity * rhineCoverage;
     `);
   };
-  material.customProgramCacheKey = () => `${key}-thin-face-coverage-v1`;
+  material.customProgramCacheKey = () => `${key}-thin-face-coverage-v2`;
   material.needsUpdate = true;
 }

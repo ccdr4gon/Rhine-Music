@@ -130,7 +130,11 @@ pub fn snapshot_known(known_covers: &HashMap<String, u64>) -> Result<Snapshot, S
     {
         windows_media::snapshot(known_covers.clone())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::netease_music::connector::macos::snapshot(known_covers)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = known_covers;
         Err("unsupported：本机播放器连接目前仅支持 Windows".into())
@@ -153,7 +157,12 @@ pub fn control(
     {
         windows_media::control(source_id, action, position, allow_global_media_keys)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = allow_global_media_keys;
+        crate::netease_music::connector::macos::control(source_id, action, position)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (action, position, allow_global_media_keys);
         Err("unsupported：本机播放器连接目前仅支持 Windows".into())
