@@ -236,7 +236,7 @@ test('the app: one page per source, local playback and BGM only for 本地音乐
   assert.match(app, /const player = playerCurrent \? undefined : new MusicPlayer\(\{/);
   assert.match(app, /sound: !playerCurrent && preferences\.sound,/);
   // The players' connection for a player as the current source; the chooser for 本地音乐, in the client only.
-  assert.match(app, /const externalMedia = playerCurrent\n  \? new ExternalMediaConnection\(playerMediaPort\(nativeMediaPort\), playerLinks\(preferences\.playerLink, rememberPlayer\)\)\n  : undefined;/);
+  assert.match(app, /const externalMedia = playerCurrent\n  \? new ExternalMediaConnection\(playerMediaPort\(nativeMediaPort\), playerLinks\(preferences\.playerLink, rememberPlayer\),\s*\{ absenceGraceMs: 5000, report: event => runtimeEvent\(event\) \}\)\n  : undefined;/);
   assert.match(app, /const playerChooser = !playerCurrent && isDesktop\n  \? new ExternalMediaConnection\(playerMediaPort\(nativeMediaPort\), playerLinks\(preferences\.playerLink, rememberPlayer\)\)\n  : undefined;/);
   // The switch: the local player stops first, the choice is saved and written out, then the page goes,
   // replaced in the page's history: no back or forward (a mouse button, Alt+←) leads to the other

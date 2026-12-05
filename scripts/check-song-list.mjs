@@ -21,7 +21,7 @@ const plainRow = (key, extra = {}) => ({ key, number: '01', title: `Title ${key}
 const paneType = unit => ({ title: Math.max(16, 2.4444 * unit), subtitle: Math.max(11, 1.2222 * unit) });
 const selectedBlockHeight = unit => {
   const type = paneType(unit), gap = 1.1111 * unit;
-  return 0.8889 * unit + 3 * 1.2 * type.title + gap + 1.4 * type.subtitle + 2 * gap + Math.max(24, 2.8889 * unit);
+  return 0.8889 * unit + 3 * 1.2 * type.title + gap + 1.4 * type.subtitle + (1.1111 + 1.3333) * unit + Math.max(32, 4.2222 * unit);
 };
 const song =(id, extra = {}) => ({ id: String(id), title: `Song ${id}`, artist: `Singer ${id}`, album: `Record ${id}`, albumId: 'r', duration: 200 + id, ...extra });
 const keyOf = item => `netease-track:${item.id}`;
@@ -239,7 +239,11 @@ test('the scene markup carries the hooks the app relies on', () => {
   const classes = new Set([...`${markup}${songRowsMarkup({ rows: [plainRow('a', { group: 'DISC 01' }), plainRow('b', { group: 'DISC 02' })] })}${songRowsMarkup(queueModel([song(1)]))}${songRowsMarkup({ rows: [], empty: 'x' })}`
     .matchAll(/class="([^"]+)"/g)].flatMap(match => match[1].split(' ')));
   assert.ok(classes.has('song-row-play') && classes.has('song-go-playing') && classes.has('song-tally-row'));
-  for (const name of classes) assert.ok(css.includes(`.${name}`), `${name} is styled`);
+  const chromeCss = readFileSync(new URL('../src/music-chrome.css', import.meta.url), 'utf8');
+  const allCss = `${css}\n${chromeCss}`;
+  for (const name of classes) assert.ok(allCss.includes(`.${name}`), `${name} is styled`);
+  assert.match(songSceneMarkup(false), /<div class="song-transport" role="group" aria-label="播放控制"><button type="button" data-action="previous-track" class="transport-skip song-skip"[\s\S]*id="song-play"[\s\S]*data-action="next-track"/);
+  assert.match(songSceneMarkup(true), /<div class="song-transport" role="group" aria-label="播放控制"><button type="button" data-media-action="previous" class="transport-skip song-skip"[\s\S]*id="song-play"[\s\S]*data-media-action="next"/);
 });
 
 test('roving focus skips disabled rows and stops at the ends', () => {
@@ -301,8 +305,8 @@ test('the selected title: one size, at most three lines (two stacked), never cut
   assert.ok(Math.abs(type.title - 22) < 0.01 && Math.abs(type.subtitle - 11) < 0.01, JSON.stringify(type));
   const small = paneType(7.2);
   assert.ok(small.title >= 16 && small.subtitle >= 11, 'small windows keep readable floors');
-  // 8 px under the rule, three 26.4 px lines, the 11 px line, the steps 20 px under it.
-  assert.ok(Math.abs(selectedBlockHeight(9) - (8 + 3 * 26.4 + 10 + 15.4 + 20 + 26)) < 0.05, String(selectedBlockHeight(9)));
+  // 8 px under the rule, three 26.4 px lines, the 11 px line, the transport 22 px under it (38 px ring).
+  assert.ok(Math.abs(selectedBlockHeight(9) - (8 + 3 * 26.4 + 10 + 15.4 + 22 + 38)) < 0.05, String(selectedBlockHeight(9)));
   const rule = selector => {
     const start = css.indexOf(`\n${selector} {`);
     assert.ok(start >= 0, selector);

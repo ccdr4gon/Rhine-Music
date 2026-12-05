@@ -542,7 +542,7 @@ fn pick_page(body: &[u8]) -> Result<Option<String>, String> {
         let field = |name| target.get(name).and_then(Value::as_str);
         let id = field("id")?;
         (field("type") == Some("page")
-            && field("url").is_some_and(|url| url.starts_with(PAGE_URL))
+            && field("url").is_some_and(|url| url.split(['?', '#']).next() == Some(PAGE_URL))
             && valid_page_id(id))
         .then(|| id.to_owned())
     }))
@@ -873,7 +873,7 @@ pub fn restart() -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 mod windows_restart {
-    use super::{exe_from_command, get, is_cloudmusic_path, PORT};
+    use super::{exe_from_command, state, is_cloudmusic_path, PORT};
     use std::os::windows::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
@@ -917,16 +917,17 @@ mod windows_restart {
             .filter(|path| path.is_file())
             .ok_or("未找到网易云音乐的安装位置")?;
         if !running.is_empty() {
-            taskkill(&running, false)?;
+            request_close(&running)?;
             if !wait_closed() {
-                taskkill(&processes(), true)?;
-                if !wait_closed() {
-                    return Err("无法关闭网易云，请手动退出后重试".into());
-                }
+                return Err("网易云尚未退出，请处理其确认窗口后重试".into());
             }
         }
+        let probe = std::net::TcpListener::bind(("127.0.0.1", PORT))
+            .map_err(|_| "9233 端口被占用，未启动新的网易云进程")?;
+        drop(probe);
         let mut command = Command::new(&exe);
         command
+            .arg("--remote-debugging-address=127.0.0.1")
             .arg(format!("--remote-debugging-port={PORT}"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -940,7 +941,7 @@ mod windows_restart {
 
         let deadline = Instant::now() + PORT_WAIT;
         while Instant::now() < deadline {
-            if get(PORT, "/json/version", Duration::from_secs(1)).is_ok() {
+            if state().is_ok_and(|state| state.available) {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -1030,9 +1031,8 @@ mod windows_restart {
         exe_from_command(&String::from_utf16(&units[..length]).ok()?)
     }
 
-    /// `taskkill /PID … /T` for the given processes, with `/F` when `force`. Its exit code
-    /// is not used; the caller checks which processes remain.
-    fn taskkill(pids: &[u32], force: bool) -> Result<(), String> {
+    /// Request a normal close. The caller waits for exit before relaunching.
+    fn request_close(pids: &[u32]) -> Result<(), String> {
         if pids.is_empty() {
             return Ok(());
         }
@@ -1045,9 +1045,6 @@ mod windows_restart {
             command.arg("/PID").arg(pid.to_string());
         }
         command.arg("/T");
-        if force {
-            command.arg("/F");
-        }
         command
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())

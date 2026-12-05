@@ -53,13 +53,12 @@ export function playlistSummary(playlists: readonly NeteasePlaylist[], truncated
  * consent word for word under 说明 (panel-rows.ts), in the order the consents refer to (见下方 /
  * 见上方): the queue, the debugging port, the playlist columns.
  */
-export function queueSettingMarkup(source: ExternalMediaSource | undefined, enabled: boolean, status: string, control: QueueControl,
+export function queueSettingMarkup(source: ExternalMediaSource | undefined, status: string, control: QueueControl,
   playlists: { enabled: boolean; status: string } = { enabled: true, status: "" }, playKey = "P") {
   const key = esc(playKey);
   if (!isNeteaseSource(source)) return "";
-  const queue = consentSwitch("netease-queue", "显示网易云播放队列", "读取网易云保存在本机的当前播放队列，仅取歌曲编号、歌名、歌手、专辑、时长和封面地址；封面从网易云公开图片服务器加载。不读取账号、Cookie、播放历史或本地歌曲路径。打开后默认同时按歌单分列（读取本机歌单，见下方），可单独关闭。",
-    enabled, `<p class="external-note" data-queue-status role="status">${esc(status)}</p>`);
-  if (!enabled) return queue;
+  const queueStatus = (description: string) => `<div class="consent-group"><div class="settings-row consent-row"><span class="consent-name"><span>播放队列</span>${noteToggle("netease-queue-note", "播放队列")}</span></div><div class="consent-note" id="netease-queue-note" hidden><p>${esc(description)}</p></div><p class="external-note" data-queue-status role="status">${esc(status || "正在读取网易云播放队列…")}</p></div>`;
+  const queue = queueStatus("连接网易云后自动显示播放队列。读取网易云保存在本机的当前播放队列，仅取歌曲编号、歌名、歌手、专辑、时长和封面地址；封面从网易云公开图片服务器加载。不读取账号、Cookie、播放历史或本地歌曲路径。默认同时按歌单分列（读取本机歌单，见下方），可单独关闭。");
   // The debugging port is no switch (the owner, 2026-10-09: "do not make this a setting option"): its
   // state in a word, what it is used for and its full status under 说明, and the restart when a probe
   // found it closed.

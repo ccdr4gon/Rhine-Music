@@ -209,8 +209,23 @@ export function playlistSongModel(
   };
 }
 
+const skipGlyph = (direction: "prev" | "next") => direction === "prev"
+  ? '<i class="skip-bar" aria-hidden="true"></i><i class="skip-tri skip-left" aria-hidden="true"></i>'
+  : '<i class="skip-tri skip-right" aria-hidden="true"></i><i class="skip-bar" aria-hidden="true"></i>';
+
 /** Inner HTML for <section id="music-song" class="music-song" aria-label="歌曲选择" hidden>. */
-export function songSceneMarkup(): string {
+export function songSceneMarkup(playerCurrent = false): string {
+  const transport = `<div class="song-transport" role="group" aria-label="播放控制">${
+    playerCurrent
+      ? `<button type="button" data-media-action="previous" class="transport-skip song-skip" aria-label="外部播放器上一曲" title="上一曲" disabled>${skipGlyph("prev")}</button>`
+      : `<button type="button" data-action="previous-track" class="transport-skip song-skip" aria-label="上一曲" title="上一曲" disabled>${skipGlyph("prev")}</button>`
+  }<button type="button" data-action="song-play" id="song-play" class="play-ring song-play-ring" aria-label="播放" aria-pressed="false" data-ring="plain"${
+    playerCurrent ? " disabled" : ""
+  }><span class="transport-glyph transport-play" aria-hidden="true"></span><span class="transport-glyph transport-pause" aria-hidden="true"><i></i><i></i></span></button>${
+    playerCurrent
+      ? `<button type="button" data-media-action="next" class="transport-skip song-skip" aria-label="外部播放器下一曲" title="下一曲" disabled>${skipGlyph("next")}</button>`
+      : `<button type="button" data-action="next-track" class="transport-skip song-skip" aria-label="下一曲" title="下一曲" disabled>${skipGlyph("next")}</button>`
+  }</div>`;
   return `<div class="song-chrome">
     <i class="song-rail song-rail-top" aria-hidden="true"></i><i class="song-rail song-rail-bottom" aria-hidden="true"></i><i class="song-marker" aria-hidden="true"></i>
     <p class="song-caption"><i aria-hidden="true"></i><span id="song-label"></span></p>
@@ -223,6 +238,7 @@ export function songSceneMarkup(): string {
     <div class="song-selected">
       <h2 id="song-title" class="song-title"></h2>
       <p id="song-subtitle" class="song-subtitle"></p>
+      ${transport}
     </div>
     <div id="song-list" class="song-list" role="group" tabindex="-1"></div>
   </div>`;

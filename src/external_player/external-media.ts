@@ -150,7 +150,12 @@ export class ExternalMediaConnection {
    */
   private link: SourceLink | null | undefined;
   private linked?: PreferredPlayer;
-  constructor(private readonly port: MediaPort, private readonly links: SourceLinks = {}) {
+  private missingSince?: number;
+  constructor(private readonly port: MediaPort, private readonly links: SourceLinks = {},
+    private readonly recovery: {
+      absenceGraceMs?: number;
+      report?(event: "source_gap" | "source_recovered" | "source_absent"): void;
+    } = {}) {
     this.link = links.remembered;
     this.linked = this.linkedPlayer();
   }
@@ -164,6 +169,9 @@ export class ExternalMediaConnection {
    */
   get unreadable(): boolean {
     return !!this.selectedId && !this.disconnected && !this.sources.some(source => source.id === this.selectedId);
+  }
+  get confirmingAbsence(): boolean {
+    return this.missingSince !== undefined;
   }
   /** The default link: the remembered source, or the fallback while nothing was ever connected. */
   get preferred(): PreferredPlayer | undefined {
@@ -193,6 +201,7 @@ export class ExternalMediaConnection {
     const source = this.sources.find(source => source.id === id);
     if (!source) return false;
     this.selectedId = id;
+    this.missingSince = undefined;
     this.disconnected = false;
     this.allowGlobalMediaKeys = false;
     this.error = "";
@@ -201,6 +210,7 @@ export class ExternalMediaConnection {
     return true;
   }
   disconnect(): void {
+    this.missingSince = undefined;
     this.selectedId = null;
     this.disconnected = false;
     this.allowGlobalMediaKeys = false;
@@ -248,8 +258,28 @@ export class ExternalMediaConnection {
       });
       this.warning = snapshot.warning || "";
       if (this.selectedId && !this.sources.some(source => source.id === this.selectedId)) {
-        this.disconnected = true;
         this.allowGlobalMediaKeys = false;
+        const grace = Math.min(10_000, Math.max(0, this.recovery.absenceGraceMs ?? 0));
+        if (!this.disconnected && grace > 0) {
+          const now = performance.now();
+          if (this.missingSince === undefined) {
+            this.missingSince = now;
+            this.recovery.report?.("source_gap");
+          }
+          if (now - this.missingSince < grace) {
+            // Keep identity/view, NOT stale controls or metadata. Existing unreadable
+            // handling retains the scene until repeated absence confirms a disconnect.
+            this.unread = true;
+            this.warning = "播放器暂时未出现，正在确认连接…";
+            return;
+          }
+          this.recovery.report?.("source_absent");
+        }
+        this.missingSince = undefined;
+        this.disconnected = true;
+      } else if (this.missingSince !== undefined) {
+        this.missingSince = undefined;
+        this.recovery.report?.("source_recovered");
       }
       if (connectPreferred) this.connectPreferred();
     } catch (error) {

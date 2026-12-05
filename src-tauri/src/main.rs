@@ -19,6 +19,13 @@ struct DesktopState {
     origin: String,
 }
 
+#[tauri::command]
+async fn record_runtime_event(state: tauri::State<'_, DesktopState>, record: rhine_music::runtime_events::Record) -> Result<(), String> {
+    let directory = state.directory.clone();
+    tauri::async_runtime::spawn_blocking(move || rhine_music::runtime_events::append(&directory, &record))
+        .await.map_err(|_| "诊断写入任务失败")?
+}
+
 /// The most the page may keep as its preferences (their compact JSON), saved or read at a start.
 const PREFERENCES_LIMIT: usize = 32 * 1024;
 /// The most of preferences.json a start reads: saved pretty-printed (library::write_json),
@@ -76,7 +83,7 @@ async fn media_control(
     .map_err(|error| error.to_string())?
 }
 
-/// Read only after the user switches on the queue while NetEase is the current source. `source`
+/// Read automatically while NetEase is the current source. `source`
 /// asks for the playlist the queue came from as well: set only while playlist columns are on.
 #[tauri::command]
 async fn netease_queue(
@@ -360,6 +367,12 @@ fn open_main(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             .min_inner_size(640.0, 480.0)
             .center()
             .initialization_script(initialization.clone())
+            .on_page_load(|window, payload| {
+                if let Some(state) = window.app_handle().try_state::<DesktopState>() {
+                    let finished = matches!(payload.event(), tauri::webview::PageLoadEvent::Finished);
+                    let _ = rhine_music::runtime_events::append(&state.directory, &rhine_music::runtime_events::Record::page(finished));
+                }
+            })
             .on_navigation(move |url| url.origin().ascii_serialization() == allowed_origin)
             .on_new_window(|url, _| {
                 if matches!(url.scheme(), "http" | "https") {
@@ -556,6 +569,7 @@ fn main() {
             }
         }))
         .invoke_handler(tauri::generate_handler![
+            record_runtime_event,
             choose_music_folders,
             save_preferences,
             media_snapshot,

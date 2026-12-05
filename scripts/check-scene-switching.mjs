@@ -720,7 +720,7 @@ test('the shelf (2026-10-05 design): tag, facts, a play ring with its note, the 
   // The shelf's 42 px ring is the selected song's own play button (2026-10-09; it was the header's
   // play / pause): its own action, words and ring (ringPlay, songRing; below).
   assert.match(app, /<button data-action="shelf-play" id="shelf-play" class="play-ring play-ring-big"/);
-  assert.match(app, /case "shelf-play":\s*ringPlay\(navigationSelection\(\)\);\s*break;/);
+  assert.match(app, /case "shelf-play":\s*case "song-play":\s*ringPlay\(navigationSelection\(\)\);\s*break;/);
   assert.match(body(app, 'function syncPlayButton() {', '\nfunction '), /applyRing\(document\.querySelector<HTMLButtonElement>\("#shelf-play"\), songRing\(navigationSelection\(\)\)\);/);
   assert.match(body(app, 'function syncRing() {', '\nfunction '), /song\(document\.querySelector\("#shelf-play"\), navigationSelection\(\)\);/);
   // Beside it: the playing song's number as a button back to it (any column, 2026-10-07), or
@@ -936,7 +936,7 @@ test('the song rows\' ▶, P, and ● 012 / L back to the playing song (2026-10-
   assert.match(app, /\[\$\("\.music-browse-veil"\), \$\("\.selection-bracket"\), \$\("\.album-callout"\), \$\("\.music-navigation"\), \$\("\.music-keyhint"\)\]/);
   assert.match(app, /syncBracket\(\);\s*syncSongHop\(\);/, 'every frame, nothing after the bracket');
   assert.match(body(app, 'function syncSelectionPlay() {', '\n}'), /^function syncSelectionPlay\(\) \{\s*syncKeyHint\(\);\s*$/);
-  assert.match(app, /case "shelf-play":\s*ringPlay\(navigationSelection\(\)\);\s*break;/);
+  assert.match(app, /case "shelf-play":\s*case "song-play":\s*ringPlay\(navigationSelection\(\)\);\s*break;/);
   // A row's ▶ (its number's cell): that row's song; the rest of the row only selects it. A tap or
   // a pen's press on a row whose ▶ was not shown before it only selects too (the review of
   // 2026-10-08: the tap hovered the row, so ▶ was under the finger; songView.playAllowed). Every
@@ -1158,9 +1158,9 @@ test('the shelf\'s and the details\' ring are their song\'s play button; the hea
   assert.deepEqual(press([0, false], [320, true]), [['mine?', 3], ['play', 3]], 'a double press plays once');
   assert.deepEqual(press([0, false], [900, true]), [['mine?', 3], ['play', 3], ['mine?', 3], ['toggle']], 'a press after the double-click time pauses');
   // A mouse press on these rings leaves the focus where it was, so Enter still opens the details.
-  assert.match(app, /document\.addEventListener\("mousedown", \(event\) => \{\s*if \(\(event\.target as Element \| null\)\?\.closest\?\.\('#shelf-play, \[data-action="detail-play"\]'\)\) event\.preventDefault\(\);\s*\}, true\);/);
+  assert.match(app, /document\.addEventListener\("mousedown", \(event\) => \{\s*if \(\(event\.target as Element \| null\)\?\.closest\?\.\('#shelf-play, #song-play, \[data-action="detail-play"\]'\)\) event\.preventDefault\(\);\s*\}, true\);/);
   // The shelf's ring is the selection's (where the selection is going), the details' the song they show.
-  assert.match(app, /case "shelf-play":\s*ringPlay\(navigationSelection\(\)\);\s*break;/);
+  assert.match(app, /case "shelf-play":\s*case "song-play":\s*ringPlay\(navigationSelection\(\)\);\s*break;/);
   assert.match(app, /case "detail-play":\s*ringPlay\(selected\);\s*break;/);
   // The header's ring and Space stay pause / resume of what plays.
   assert.match(app, /case "play-pause":\s*togglePlayback\(\);\s*break;/);
