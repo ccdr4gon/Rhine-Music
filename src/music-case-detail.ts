@@ -30,6 +30,8 @@ const SURFACES: Record<string, Finish> = {
 };
 const NAMES = Object.keys(SURFACES);
 const INLAY = NAMES.indexOf("Index_Inlay");
+export const CASE_SURFACES = NAMES.length;
+export const CASE_INLAY = INLAY;
 
 // One table for every detail material, so a theme change recolours them all at once.
 const day = NAMES.map((name) => new THREE.Color(SURFACES[name].color));
@@ -44,7 +46,7 @@ export const caseDetailUniforms = {
 export const caseTintTheme = (theme: "day" | "night" | "dusk") => COVER_TINT_THEME[theme];
 
 // coverTintForTheme in GLSL (linear sRGB through OKLab and back); channels clamp where it reduces chroma.
-const TINT_THEME_GLSL = `
+export const caseTintGLSL = `
 vec3 caseTintThemed(vec3 ink, vec3 theme) {
   vec3 lms = pow(max(mat3(0.4122214708, 0.2119034982, 0.0883024619, 0.5363325363, 0.6806995451, 0.2817188376, 0.0514459929, 0.1073969566, 0.6299787005) * ink, 0.0), vec3(1.0 / 3.0));
   vec3 lab = mat3(0.2104542553, 1.9779984951, 0.0259040371, 0.793617785, -2.428592205, 0.7827717662, -0.0040720468, 0.4505937099, -0.808675766) * lms;
@@ -136,7 +138,7 @@ export function caseDetailShader(shader: THREE.WebGLProgramParametersWithUniform
     .replace("#include <common>", `#include <common>\nattribute float caseSurface;\nattribute float caseFade;\nvarying float vCaseSurface;\nvarying float vCaseFade;${tint ? "" : "\nattribute vec4 caseTint;\nvarying vec4 vCaseTint;"}`)
     .replace("#include <begin_vertex>", `#include <begin_vertex>\nvCaseSurface = caseSurface;\nvCaseFade = caseFade;${tint ? "" : "\nvCaseTint = caseTint;"}`);
   shader.fragmentShader = shader.fragmentShader
-    .replace("#include <common>", `#include <common>\nuniform vec3 caseColors[${NAMES.length}];\nuniform vec2 caseFinish[${NAMES.length}];\nvarying float vCaseSurface;\nvarying float vCaseFade;\nuniform vec3 caseTintTheme;\n${tint ? "uniform vec4 caseTint;" : "varying vec4 vCaseTint;"}${TINT_THEME_GLSL}`)
+    .replace("#include <common>", `#include <common>\nuniform vec3 caseColors[${NAMES.length}];\nuniform vec2 caseFinish[${NAMES.length}];\nvarying float vCaseSurface;\nvarying float vCaseFade;\nuniform vec3 caseTintTheme;\n${tint ? "uniform vec4 caseTint;" : "varying vec4 vCaseTint;"}${caseTintGLSL}`)
     .replace("#include <color_fragment>", `#include <color_fragment>
       int caseIndex = int(vCaseSurface + 0.5);
       vec3 caseColor = caseColors[caseIndex];

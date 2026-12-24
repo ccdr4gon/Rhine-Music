@@ -30,6 +30,7 @@ music-data*/
 /genre-rules.json
 /artwork/
 *.log
+/bench-render.json
 .codex/
 .agents/
 

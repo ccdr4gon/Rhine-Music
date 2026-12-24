@@ -118,3 +118,8 @@ QQ 已停止支持。保留 QQ 模块作为旧身份识别，应用来源端口�
 ## 2026-11-16 · v1.0.0
 
 `search-motion.ts` 只对进出场盒子的屏幕投影判断可见性和速度；`scene.ts` 保持原页面镜头，并在目标可见后开始抽出，避免离屏提前抬起。运动速度有上下限，未增加整库遍历或原生图形依赖。`music-app.ts` 的详情播放控制与时间线共享一行，设置页合并动效与画质；DLSS／帧生成按用户决定不实现，继续使用 Three.js WebGLRenderer。
+
+
+## 2026-12-22 · 渲染管线
+
+`src/render/` 是三个音乐场景的渲染管线：`music-pipeline.ts` 决定每帧的绘制步骤与次序，`case-materials.ts` 是玻璃、金属、封面与地面的着色器，`case-geometry.ts` 把盒子的玻璃部件合成一个几何体，`post.ts` 是遮蔽、景深与输出。`scene.ts` 只通过 `MusicPipeline` 使用它（`renderFrame`、`precompile`、`setQuality`、`resize`），仍负责场景、动画、剔除与由近到远的排序。`bench.ts` 只在地址带 `?bench` 时载入。原版入口与 `?render=classic` 使用 `EffectComposer`。

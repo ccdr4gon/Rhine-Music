@@ -15,8 +15,10 @@ import { DecryptionController } from "./decryption";
 import { FramePacing } from "./frame-pacing";
 import { SharedDepthBokehPass, focalBoxes } from "./depth-of-field";
 import { SidePrograms } from "./side-programs";
+import { MusicPipeline } from "./render/music-pipeline";
 import { archiveColumns, columnFiles, fileAtSlot, fileLocation, musicLibrary, records, slotStride } from "./data";
 import { CoverAtlas } from "./cover-atlas";
+import { CoverMipTexture } from "./cover-filtering";
 import { MusicSelectionLighting } from "./music-lighting";
 import { LANE_LABEL, LANE_PLANE, anchorLaneMatrix, convexHull, laneLabelRange, laneLabelShares, laneLabelSlots, laneStepPoses, quadMatrix, type LaneBox, type LaneLabelSlots, type LaneName, type LanePlace, type LanePoint, type LaneSide } from "./lane-labels";
 import { LaneNameLayer } from "./lane-names";
@@ -97,6 +99,8 @@ class ShellAOPass extends SSAOPass {
 // 3.1, plus 2.5 for shadows cast into view by cases just outside it (the key light
 // sits about 58° up, so a 3.7-tall case throws about 2.3 units).
 const CULL_RADIUS = 5.6;
+// Half a music case, with room for its centre's offset in depth and the fasteners' relief.
+const CASE_HALF = { width: MUSIC_MODEL.width / 2 + Math.abs(MUSIC_MODEL.center.x) + 0.05, height: MUSIC_MODEL.height / 2 + 0.05, depth: MUSIC_MODEL.depth / 2 + Math.abs(MUSIC_MODEL.center.z) + 0.05 };
 // Music browsing exposes a little more artwork; original archives and the
 // reference animation keep their 0.4 preview height and existing camera path.
 // 2026-10-05: 15% higher than the 0.9 it had been, at the owner's request.
@@ -114,8 +118,14 @@ export const MUSIC_INSPECTION_LIFT = MUSIC_MODEL.height + 0.12;
 // A case that has barely left the shelf leaves no returning copy, and only a few copies
 // return at once: scrolling fast past many cases would otherwise add one to every render
 // pass for each case passed (measured: 66 -> 438 draw calls during a wheel spin).
+/** Share of the occlusion three finds that darkens the music scenes (softenMusicContactShadows). */
+const MUSIC_CONTACT_STRENGTH = 0.22;
+/** `?render=classic` draws the music scenes with the effect composer's chain, for comparison. */
+const CLASSIC_RENDER = typeof location !== "undefined" && new URLSearchParams(location.search).get("render") === "classic";
 const MUSIC_RETURN_MIN_LIFT = 0.12;
 const MUSIC_RETURN_COPIES = 6;
+/** How much of the lifted prints' sharp art one frame sends: a new song's 5.6 MB takes four. */
+const COVER_BYTES_PER_FRAME = 1.5 * 2 ** 20;
 const MUSIC_DETAIL_ELEVATION = THREE.MathUtils.degToRad(20);
 const MUSIC_ALBUM_SWITCH_RATE = 9;
 // Where update() takes the music camera on the shelf once the opening has settled (its orbit
@@ -146,6 +156,10 @@ export class ArchiveScene {
   private composer: EffectComposer;
   private scenePass: MultisampleRenderPass;
   private readonly pacing = new FramePacing();
+  /** The music scenes' own renderer; the composer's chain draws the archive, and is kept to compare with. */
+  private pipeline?: MusicPipeline;
+  private classicRender = CLASSIC_RENDER;
+  private readonly outputPass = new OutputPass();
   private ao: SSAOPass;
   private bokeh: SharedDepthBokehPass;
   private instances: THREE.InstancedMesh[] = [];
@@ -157,6 +171,10 @@ export class ArchiveScene {
   private slotHidden = new Uint8Array(0);
   private instanceSlots = new Int32Array(0);
   private visibleInstances = 0;
+  /** Of those, the cases that meet the screen, nearest first; the rest only cast shadows into it. */
+  private shownInstances = 0;
+  private drawOrder = new Int32Array(0);
+  private drawDepth = new Float32Array(0);
   private readonly cullFrustum = new THREE.Frustum();
   private readonly cullMatrix = new THREE.Matrix4();
   private readonly cullSphere = new THREE.Sphere(new THREE.Vector3(), CULL_RADIUS);
@@ -377,7 +395,7 @@ export class ArchiveScene {
     this.composer.addPass(this.bokeh);
     this.smaa.enabled = false;
     this.composer.addPass(this.smaa);
-    this.composer.addPass(new OutputPass());
+    this.composer.addPass(this.outputPass);
     this.bindPointer();
     document.addEventListener("visibilitychange", () => {
       window.clearTimeout(this.releaseTimer);
@@ -398,13 +416,16 @@ export class ArchiveScene {
     this.buffersReleased = true;
     this.composer.setPixelRatio(1);
     this.composer.setSize(1, 1);
+    this.pipeline?.release();
     // three sizes its transmission capture to the target being drawn: one
     // draw into the 1×1 scene target shrinks it too. Shadows are not redrawn.
     const { autoUpdate, needsUpdate } = this.renderer.shadowMap;
     this.renderer.shadowMap.autoUpdate = this.renderer.shadowMap.needsUpdate = false;
-    this.renderer.setRenderTarget(this.scenePass.target);
-    this.renderer.render(this.scene, this.camera);
-    this.renderer.setRenderTarget(null);
+    if (!this.ownRender) {
+      this.renderer.setRenderTarget(this.scenePass.target);
+      this.renderer.render(this.scene, this.camera);
+      this.renderer.setRenderTarget(null);
+    }
     Object.assign(this.renderer.shadowMap, { autoUpdate, needsUpdate });
     this.light.shadow.map?.dispose();
     this.light.shadow.map = null;
@@ -640,6 +661,23 @@ export class ArchiveScene {
     this.scene.add(this.model);
     // The shelf's glass and the lifted case's, with their prepared materials.
     this.sidePrograms.watch(this.scene);
+    if (musicLibrary && this.selectionLighting) {
+      this.pipeline = new MusicPipeline(this.renderer, {
+        scene: this.scene,
+        camera: this.camera,
+        key: this.light,
+        floor: this.floor,
+        stars: this.stars,
+        shelf: new Map(this.instances.map((mesh) => [mesh.userData.surface as string, mesh])),
+        prints: this.covers.array,
+        model: this.model,
+        light: this.selectionLighting.uniforms,
+        lens: this.bokeh.uniforms as Record<string, THREE.IUniform>,
+        smaa: this.smaa,
+        output: this.outputPass,
+      });
+      this.configurePipeline();
+    }
     // Logical slots retain their own stride; they are not display-pool indices.
     this.model.position.copy(this.cellPosition(this.selectedCell));
     this.loaded = true;
@@ -699,6 +737,29 @@ export class ArchiveScene {
    */
   async precompile() {
     if (!this.loaded) return;
+    const own = this.ownRender;
+    if (own) {
+      // The selected album's key light is on in every frame once the shelf has albums.
+      const hidden = this.scene.children.filter((child) => (child as THREE.Light).isLight && !child.visible);
+      for (const light of hidden) light.visible = true;
+      try {
+        // Each program is drawn with once as well: Metal finishes it at its first draw. The shelf
+        // is empty until the first update, and which covers have holes is known only once they arrive.
+        for (const holes of [true, false]) {
+          const frame = { ...this.pipelineFrame(), warm: { holes } };
+          await own.compile(frame);
+          this.renderer.shadowMap.needsUpdate = true;
+          own.render(frame);
+        }
+      } catch (error) {
+        // A lost context compiles again on restore; the first frame just pays for it.
+        console.warn(error);
+      } finally {
+        for (const light of hidden) light.visible = false;
+      }
+      this.pacing.invalidate();
+      return;
+    }
     const renderer = this.renderer;
     const backFaces = new Set<THREE.Material>();
     const hiddenLights: THREE.Object3D[] = [];
@@ -853,7 +914,7 @@ export class ArchiveScene {
     // contact cue: bound the darkest AO multiplier to 0.78, not solid black.
     this.ao.copyMaterial.fragmentShader = this.ao.copyMaterial.fragmentShader.replace(
       "gl_FragColor = opacity * texel;",
-      "gl_FragColor = vec4(mix(vec3(1.0), texel.rgb, 0.22), texel.a);",
+      `gl_FragColor = vec4(mix(vec3(1.0), texel.rgb, ${MUSIC_CONTACT_STRENGTH}), texel.a);`,
     );
     this.ao.copyMaterial.needsUpdate = true;
   }
@@ -1206,6 +1267,7 @@ export class ArchiveScene {
         const material = (object as THREE.Mesh).material;
         for (const m of Array.isArray(material) ? material : material ? [material] : []) m.needsUpdate = true;
       });
+      this.pipeline?.chooseProgramsAgain();
     }
     const size = Math.min(
       quality.shadows || 1024,
@@ -1582,8 +1644,63 @@ export class ArchiveScene {
         : 0,
       depthOfField: this.bokeh.enabled ? this.quality.depthOfField : 0,
     });
+    this.configurePipeline();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+  }
+  /** The music scenes' own renderer, while it draws them. */
+  private get ownRender() {
+    return this.classicRender ? undefined : this.pipeline;
+  }
+  private configurePipeline() {
+    if (!this.pipeline) return;
+    const canvas = this.renderer.domElement;
+    this.pipeline.configure(canvas.width, canvas.height, this.scenePass.samples, this.quality);
+    if (!this.ownRender || !this.container.dataset.renderQuality) return;
+    const described = JSON.parse(this.container.dataset.renderQuality) as Record<string, unknown>;
+    this.container.dataset.renderQuality = JSON.stringify({ ...described, ...this.pipeline.describe() });
+  }
+  /** Draw the music scenes with the composer's chain (or their own renderer again), to compare the two. */
+  useClassicRender(classic: boolean) {
+    if (this.classicRender === classic || !this.pipeline) return;
+    this.classicRender = classic;
+    if (classic) this.pipeline.release();
+    else {
+      this.composer.setPixelRatio(1);
+      this.composer.setSize(1, 1);
+    }
+    this.resize();
+  }
+  /** The next frame draws, whether or not anything moved (render/bench.ts). */
+  redraw() {
+    this.pacing.invalidate();
+  }
+  /** Milliseconds one whole redraw of the picture as it stands takes, waiting for the GPU each time (render/bench.ts). */
+  timeRedraws(count: number) {
+    const gl = this.renderer.getContext(), pixel = new Uint8Array(4), start = performance.now();
+    for (let i = 0; i < count; i++) {
+      this.renderer.shadowMap.needsUpdate = this.renderer.shadowMap.enabled;
+      this.renderFrame();
+      // Reading a pixel back is the one wait for the GPU that no browser shortens.
+      this.renderer.setRenderTarget(null);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    }
+    return (performance.now() - start) / count;
+  }
+  private pipelineFrame() {
+    return {
+      copies: this.outgoing.map((copy) => copy.group),
+      shown: this.shownInstances,
+      casting: this.visibleInstances,
+      occlusion: this.ao.enabled
+        ? { radius: this.ao.kernelRadius, min: this.ao.minDistance, max: this.ao.maxDistance, strength: MUSIC_CONTACT_STRENGTH }
+        : null,
+    };
+  }
+  private renderFrame() {
+    CoverMipTexture.sendBudget = COVER_BYTES_PER_FRAME;
+    if (this.ownRender) this.ownRender.render(this.pipelineFrame());
+    else this.composer.render();
   }
   private bindPointer() {
     const canvas = this.renderer.domElement;
@@ -2504,7 +2621,7 @@ export class ArchiveScene {
       this.renderer.shadowMap.autoUpdate = !musicLibrary;
       if (musicLibrary && this.renderer.shadowMap.enabled)
         this.renderer.shadowMap.needsUpdate = true;
-      this.composer.render();
+      this.renderFrame();
       // Where the lifted case was drawn, for the overlay's marks on the shelf (read only).
       this.liftedBox = musicLibrary && !cinematic && this.model.visible && records.length > 0 &&
         detail < 0.001 && songProgress < 0.001 ? this.measureLiftedCase() : null;
@@ -2843,8 +2960,17 @@ export class ArchiveScene {
     const source = this.slotMatrices, target = this.instanceMatrices.array as Float32Array;
     const centreY = musicLibrary ? MUSIC_MODEL.center.y : 1.85;
     const centre = this.cullSphere.center;
-    let count = 0;
-    for (let slot = 0; slot < this.positions.length; slot++) {
+    const slots = this.positions.length;
+    if (this.drawOrder.length < slots) {
+      this.drawOrder = new Int32Array(slots);
+      this.drawDepth = new Float32Array(slots);
+    }
+    // For the music scenes' own renderer the cases that meet the screen come first in the buffer,
+    // nearest first: what they hide is then never shaded. The rest only casts shadows into the view.
+    const sorted = Boolean(this.ownRender);
+    const order = this.drawOrder, depth = this.drawDepth, view = this.camera.matrixWorldInverse.elements;
+    let shown = 0, offscreen = slots;
+    for (let slot = 0; slot < slots; slot++) {
       if (this.slotHidden[slot]) continue;
       const o = slot * 16;
       // The case centre: the slot origin plus its (barely tilted) up axis.
@@ -2854,10 +2980,21 @@ export class ArchiveScene {
         source[o + 14] + source[o + 6] * centreY,
       );
       if (!this.cullFrustum.intersectsSphere(this.cullSphere)) continue;
+      if (!sorted) order[shown++] = slot;
+      else if (this.caseMeetsView(source, o, centre)) {
+        // Height is left out: rows riding a wave would swap places, and their prints be sent again.
+        depth[slot] = -(view[2] * source[o + 12] + view[10] * source[o + 14]);
+        order[shown++] = slot;
+      } else order[--offscreen] = slot;
+    }
+    if (sorted) order.subarray(0, shown).sort((a, b) => depth[a] - depth[b] || a - b);
+    this.shownInstances = shown;
+    const count = shown + slots - offscreen;
+    for (let i = 0; i < count; i++) {
+      const slot = order[i < shown ? i : offscreen + i - shown], o = slot * 16, t = i * 16;
       // Element copy: a subarray view per instance would allocate every frame.
-      const t = count * 16;
       for (let k = 0; k < 16; k++) target[t + k] = source[o + k];
-      this.instanceSlots[count++] = slot;
+      this.instanceSlots[i] = slot;
     }
     this.visibleInstances = count;
     for (const inst of this.instances) inst.count = count;
@@ -2868,6 +3005,17 @@ export class ArchiveScene {
     this.instanceMatrices.clearUpdateRanges();
     this.instanceMatrices.addUpdateRange(0, count * 16);
     this.instanceMatrices.needsUpdate = true;
+  }
+  /** Whether a shelf case's box (its transform at `o` in `source`, its centre) meets the screen. */
+  private caseMeetsView(source: Float32Array, o: number, centre: THREE.Vector3) {
+    const { width, height, depth } = CASE_HALF;
+    for (const { normal: n, constant } of this.cullFrustum.planes) {
+      const reach = Math.abs(n.x * source[o] + n.y * source[o + 1] + n.z * source[o + 2]) * width
+        + Math.abs(n.x * source[o + 4] + n.y * source[o + 5] + n.z * source[o + 6]) * height
+        + Math.abs(n.x * source[o + 8] + n.y * source[o + 9] + n.z * source[o + 10]) * depth;
+      if (n.x * centre.x + n.y * centre.y + n.z * centre.z + constant < -reach) return false;
+    }
+    return true;
   }
   /** The pool slot an instance id of the shelf meshes was drawn for. */
   private slotOfInstance(instanceId: number) {

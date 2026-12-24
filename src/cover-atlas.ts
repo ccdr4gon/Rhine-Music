@@ -10,6 +10,12 @@ export { COVER_INSET, containCover, coverArtScale } from "./cover-paint.ts";
 
 // Print on the glass surface. No transmitting/frosted layer sits over the image.
 export const COVER_SIZE = MUSIC_COVER;
+/** Textures kept from returned copies (5.6 MB each): browsing needs one, a fast run of songs two or three. */
+const SPARE_TEXTURES = 3;
+/** Send changed art right before a print is drawn with it. */
+function flushPrint(this: THREE.MeshLambertMaterial, renderer: THREE.WebGLRenderer) {
+  (this.map as CoverMipTexture).flush(renderer);
+}
 
 type Tile = { key: string; scale: [number, number]; tint?: CoverTint; ready: boolean; refs: number; used: number; request?: number };
 
@@ -33,7 +39,10 @@ export class CoverAtlas {
   /** The same for the lifted case: it follows the lifted print. */
   readonly selectedTint = new THREE.Vector4(0, 0, 0, 0);
   private atlas: CoverMipTexture;
-  private readonly selectedTexture: CoverMipTexture;
+  private selectedTexture: CoverMipTexture;
+  private readonly makePrint: (texture: CoverMipTexture, instanced?: boolean) => THREE.MeshLambertMaterial;
+  /** Textures of copies that are back on the shelf, for the next prints lifted. */
+  private readonly spareTextures: CoverMipTexture[] = [];
   private readonly tileRect: THREE.InstancedBufferAttribute;
   private readonly artScale: THREE.InstancedBufferAttribute;
   private tiles: (Tile | undefined)[];
@@ -88,6 +97,7 @@ export class CoverAtlas {
     this.shownSlots = new Int32Array(count);
     this.atlas = new CoverMipTexture(this.columns, this.rows, this.tileWidth, anisotropy);
     this.selectedTexture = new CoverMipTexture(1, 1, COVER_PAINT_SIZE, anisotropy);
+    this.selectedTexture.gradual = true;
     this.selectedTexture.coverScale.value.set(0, 0);
     const geometry = new THREE.PlaneGeometry(
       COVER_SIZE.width,
@@ -105,7 +115,7 @@ export class CoverAtlas {
     geometry.setAttribute("coverScale", this.artScale);
     // Instances, selected art and snapshots use one matte diffuse material and
     // one moving light field; no ownership-specific brightness/scale switches.
-    const makePrint = (texture: CoverMipTexture, instanced = false) => {
+    const makePrint = this.makePrint = (texture, instanced = false) => {
       const print = createAlbumPrintMaterial(texture);
       const compile = print.onBeforeCompile;
       print.onBeforeCompile = function (this: THREE.MeshLambertMaterial, shader, renderer) {
@@ -113,12 +123,10 @@ export class CoverAtlas {
         lighting?.shadePrint(shader, this.userData.musicCard);
         filterCoverShader(shader, this.map as CoverMipTexture, instanced);
       };
-      print.onBeforeRender = function (this: THREE.MeshLambertMaterial, renderer) {
-        (this.map as CoverMipTexture).flush(renderer);
-      };
+      print.onBeforeRender = flushPrint;
       print.customProgramCacheKey = () => `album-filtered-print-${instanced}-${Boolean(lighting)}-v7`;
-      // The lifted print's share of the song scene's large card; a copy made of this material
-      // (snapshot) gets its own through the clone. Shelf prints have none.
+      // The lifted print's share of the song scene's large card, which a returning copy keeps
+      // with the material (snapshot). Shelf prints have none.
       if (!instanced) print.userData.musicCard = { value: 0 };
       return print;
     };
@@ -396,16 +404,24 @@ export class CoverAtlas {
 
   /** `tint` receives the copy's index-square colour, which stays with the print it shows. */
   snapshot(mesh: THREE.Mesh, tint?: THREE.Vector4) {
-    // The returning copy keeps the print it already shows: copy the prepared
-    // levels instead of repainting and rebuilding a 1024 px chain.
-    const texture = new CoverMipTexture(1, 1, COVER_PAINT_SIZE, this.selectedTexture.coverAnisotropy.value);
-    texture.copyFrom(this.selectedTexture);
-    mesh.material = this.selected.material.clone();
-    mesh.material.onBeforeCompile = this.selected.material.onBeforeCompile;
-    mesh.material.onBeforeRender = this.selected.material.onBeforeRender;
-    mesh.material.customProgramCacheKey = this.selected.material.customProgramCacheKey;
-    (mesh.material as THREE.MeshLambertMaterial).map = texture;
+    // The returning copy keeps the print it already shows, material and texture, and the
+    // lifted case gets another: nothing is copied, and nothing on the GPU is sent again.
+    const texture = this.selectedTexture;
+    mesh.material = this.selected.material;
+    const next = this.selectedTexture = this.spareTextures.pop() ?? new CoverMipTexture(1, 1, COVER_PAINT_SIZE);
+    next.gradual = true;
+    next.setFilteringAnisotropy(texture.coverAnisotropy.value);
+    next.blank();
+    this.selected.material = this.makePrint(next);
+    this.selected.material.alphaToCoverage = (mesh.material as THREE.Material).alphaToCoverage;
     mesh.userData.coverDisposed = false;
+    let kept = false;
+    mesh.userData.keepCover = () => {
+      if (kept) return true;
+      if (this.disposed || this.spareTextures.length >= SPARE_TEXTURES) return false;
+      this.spareTextures.push(texture);
+      return kept = true;
+    };
     tint?.copy(this.selectedTint);
     if (this.selectedRequest === undefined) return;
     // The sharp print was still being prepared: finish it for the copy too.
@@ -452,6 +468,7 @@ export class CoverAtlas {
     this.painter.dispose();
     this.atlas.dispose();
     this.selectedTexture.dispose();
+    for (const spare of this.spareTextures.splice(0)) spare.dispose();
     this.array.geometry.dispose();
     (this.array.material as THREE.Material).dispose();
     this.selected.geometry.dispose();

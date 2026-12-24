@@ -104,7 +104,7 @@ export function selectionReach(along: number) {
 const f = (value: number) => value.toFixed(3);
 // x: shadow pool, y: selected-row weight, z: raised. One value per case, so it
 // is evaluated per vertex from the instance origin.
-const selectionFieldGLSL = `
+export const selectionFieldGLSL = `
   vec3 musicSelectionField(vec3 delta) {
     // Shelf instances rest by definition: only the lifted case and returning
     // copies (plain meshes) are measured against the column's height, which
@@ -125,6 +125,18 @@ const selectionFieldGLSL = `
       raised);
   }
 `;
+
+/** The uniform objects of the selection's light, for materials that write their own shaders (render/case-materials.ts). */
+export type MusicLightUniforms = {
+  column: THREE.IUniform<THREE.Vector3>;
+  scatterColor: THREE.IUniform<THREE.Color>;
+  scatterStrength: THREE.IUniform<number>;
+  printAmbient: THREE.IUniform<number>;
+  poolTint: THREE.IUniform<THREE.Color>;
+  ribbonGain: THREE.IUniform<THREE.Vector3>;
+  focus: THREE.IUniform<number>;
+  song: THREE.IUniform<number>;
+};
 
 /** Side key plus a bounded approximation of light scattered inside the CD shell. */
 export class MusicSelectionLighting {
@@ -169,6 +181,12 @@ export class MusicSelectionLighting {
   /** How much of the song scene's emphasis (the large card's rim, the chain's shade) is shown, 0..1. */
   get songFocus(): number {
     return this.song.value;
+  }
+
+  /** The live uniform objects: update() and theme changes write to them. */
+  get uniforms(): MusicLightUniforms {
+    const { column, scatterColor, scatterStrength, printAmbient, poolTint, ribbonGain, emphasis: focus, song } = this;
+    return { column, scatterColor, scatterStrength, printAmbient, poolTint, ribbonGain, focus, song };
   }
 
   constructor(private readonly scene: THREE.Scene) {

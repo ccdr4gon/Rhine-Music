@@ -4,6 +4,32 @@ import { MUSIC_COVER } from "./music-model.ts";
 import type { CoverMip } from "./cover-mipmaps.ts";
 export { coverMipmaps, type CoverMip } from "./cover-mipmaps.ts";
 
+/** Whether a picture has see-through parts, from its 32-texel level: a hole of any size shows there. */
+function seeThrough(levels: CoverMip[]) {
+  const { data } = levels.find((level) => level.width <= 32) ?? levels[0];
+  for (let i = 3; i < data.length; i += 4) if (data[i] < 254) return true;
+  return false;
+}
+
+/**
+ * A tile's rows on their own. With UNPACK_ROW_LENGTH and the skips WebGL can take them out of
+ * the atlas itself, but WebKit hands the GPU process everything from the first byte it is given
+ * to the end of the level: up to 150 MB for one 256-pixel cover, where these are 350 KB.
+ */
+let tileScratch = new Uint8Array(0);
+/** The level a gradual print shows first: as sharp as the shelf's own tile (256 texels). */
+const FIRST_SHARP_SIZE = 256;
+function tilePixels(image: CoverMip, x: number, y: number, size: number) {
+  if (image.width === size && image.height === size) return image.data;
+  const row = size * 4;
+  if (tileScratch.length < row * size) tileScratch = new Uint8Array(row * size);
+  for (let i = 0; i < size; i++) {
+    const from = ((y + i) * image.width + x) * 4;
+    tileScratch.set(image.data.subarray(from, from + row), i * row);
+  }
+  return tileScratch.subarray(0, row * size);
+}
+
 /** Every level contains independent tiles, including the final one texel per cover. */
 export class CoverMipTexture extends THREE.DataTexture {
   declare mipmaps: CoverMip[];
@@ -12,8 +38,22 @@ export class CoverMipTexture extends THREE.DataTexture {
   readonly coverScale = { value: new THREE.Vector2(1, 1) };
   /** Finest level that holds valid art; higher while a sharper chain is still being prepared. */
   readonly coverMinLod = { value: 0 };
+  /** Whether any picture shown has see-through parts (an opaque print needs no alpha test). */
+  translucent = false;
   /** Per tile, the levels whose bytes changed since they were last sent: one bit per level. */
   private readonly dirtyLevels = new Map<number, number>();
+  /** Not drawn yet, and all it holds is in dirtyLevels: the rest is empty. */
+  private fresh = true;
+  /**
+   * A single print that sharpens over a few frames: a whole chain is 5.6 MB, and sending it in
+   * one frame held that frame up for longer than drawing the picture takes.
+   */
+  gradual = false;
+  /** Its finer levels are on their way; of the next one, this many rows are sent. */
+  private sharpening = false;
+  private sentRows = 0;
+  /** What gradual prints may still send in this frame, in bytes. Whoever draws frames sets it for each. */
+  static sendBudget = Infinity;
   /** Counts changes to any cover's art; a frame showing changed art must be drawn. */
   static revision = 0;
   constructor(readonly columns: number, readonly rows: number, readonly tileSize: number, anisotropy = 1) {
@@ -24,7 +64,9 @@ export class CoverMipTexture extends THREE.DataTexture {
     this.image = this.mipmaps[0];
     this.colorSpace = THREE.SRGBColorSpace;
     this.generateMipmaps = false;
-    this.minFilter = THREE.LinearMipmapNearestFilter;
+    // The shelf's own shaders read whole levels, for which both mipmap filters are the same; the
+    // music pipeline's prints read between two levels at once (render/case-materials.ts).
+    this.minFilter = THREE.LinearMipmapLinearFilter;
     this.magFilter = THREE.LinearFilter;
     // The shader performs bounded, tile-local anisotropic sampling. Hardware
     // anisotropy would cross tile borders after the per-level UV clamp.
@@ -62,10 +104,16 @@ export class CoverMipTexture extends THREE.DataTexture {
         target.data.set(source.data.subarray(y * size * 4, (y + 1) * size * 4), offset);
       }
     }
+    const single = this.columns * this.rows === 1;
+    this.translucent = seeThrough(levels) || (!single && this.translucent);
     // The CPU levels stay complete for the first upload and a restored context.
     // Afterwards only this tile is sent: a whole 432-slot atlas is ~150 MB.
     this.markDirty(slot);
-    if (this.columns * this.rows === 1) this.coverMinLod.value = 0;
+    if (!single) return;
+    // Every level below is new and waits to be sent, so none of the last picture's is sampled.
+    this.coverMinLod.value = this.gradual ? Math.max(0, Math.log2(this.tileSize / FIRST_SHARP_SIZE)) : 0;
+    this.sharpening = this.coverMinLod.value > 0;
+    this.sentRows = 0;
   }
 
   /**
@@ -85,7 +133,9 @@ export class CoverMipTexture extends THREE.DataTexture {
         target.set(source.data.subarray(from, from + size * 4), y * size * 4);
       }
     }
+    this.translucent = atlas.translucent;
     this.coverMinLod.value = offset;
+    this.sharpening = false;
     // Only these levels changed (and only these are sampled until the full chain arrives).
     this.markDirty(0, offset);
   }
@@ -99,6 +149,8 @@ export class CoverMipTexture extends THREE.DataTexture {
     const next = new CoverMipTexture(this.columns, rows, this.tileSize);
     Object.assign(next, { coverAnisotropy: this.coverAnisotropy, coverScale: this.coverScale, coverMinLod: this.coverMinLod });
     const kept = keep ? Math.min(this.rows, rows) : 0;
+    next.translucent = keep && this.translucent;
+    next.fresh = kept === 0;
     for (let level = 0; level < this.mipmaps.length; level++) {
       const size = this.tileSize / 2 ** level, from = this.mipmaps[level], to = next.mipmaps[level];
       // Tile row r is stored bottom-up: its texel rows move with the row count.
@@ -111,14 +163,13 @@ export class CoverMipTexture extends THREE.DataTexture {
     return next;
   }
 
-  /** Same-sized copy for a returning snapshot; no repainting or mip rebuild. */
-  copyFrom(source: CoverMipTexture) {
-    if (source.columns !== this.columns || source.rows !== this.rows || source.tileSize !== this.tileSize)
-      throw new Error("Cover textures differ in layout");
-    for (let level = 0; level < this.mipmaps.length; level++) this.mipmaps[level].data.set(source.mipmaps[level].data);
-    this.coverScale.value.copy(source.coverScale.value);
-    this.coverMinLod.value = source.coverMinLod.value;
-    for (let tile = 0; tile < this.columns * this.rows; tile++) this.markDirty(tile);
+  /** Hide a single print until it gets its next picture; its room on the GPU stays. */
+  blank() {
+    this.dirtyLevels.clear();
+    this.sharpening = false;
+    this.coverScale.value.set(0, 0);
+    this.translucent = false;
+    CoverMipTexture.revision++;
   }
 
   /** This tile's levels from `from` on changed. */
@@ -130,13 +181,23 @@ export class CoverMipTexture extends THREE.DataTexture {
 
   /**
    * Upload changed tiles before the texture is sampled. Called from the print's onBeforeRender.
-   * Levels finer than coverMinLod are not sampled (interim art): they wait, and the full chain
-   * that replaces them sends them once.
+   * Levels finer than coverMinLod are not sampled. Interim art's wait: the full chain that
+   * replaces them sends them once. A gradual print's follow as far as the frame's budget goes.
    */
   flush(renderer: THREE.WebGLRenderer) {
+    if (this.fresh) {
+      // Its first use: make room on the GPU, then send the tiles below. three would send every
+      // level whole, and a new atlas is up to 150 MB of empty tiles.
+      this.fresh = false;
+      if (!(renderer.properties.get(this) as { __webglTexture?: WebGLTexture }).__webglTexture) {
+        this.source.dataReady = false;
+        renderer.initTexture(this);
+        this.source.dataReady = true;
+      }
+    }
     if (!this.dirtyLevels.size) return;
     const sampled = ~((1 << this.coverMinLod.value) - 1);
-    let pending = false;
+    let pending = this.sharpening && CoverMipTexture.sendBudget > 0;
     for (const levels of this.dirtyLevels.values()) pending ||= (levels & sampled) !== 0;
     if (!pending) return;
     const uploaded = renderer.properties.get(this) as { __version?: number; __webglTexture?: WebGLTexture };
@@ -155,20 +216,45 @@ export class CoverMipTexture extends THREE.DataTexture {
           if (!(levels & sampled & (1 << level))) continue;
           const size = this.tileSize / 2 ** level, image = this.mipmaps[level];
           const x = (slot % this.columns) * size, y = (this.rows - 1 - Math.floor(slot / this.columns)) * size;
-          gl.pixelStorei(gl.UNPACK_ROW_LENGTH, image.width);
-          gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, x);
-          gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
-          gl.texSubImage2D(gl.TEXTURE_2D, level, x, y, size, size, gl.RGBA, gl.UNSIGNED_BYTE, image.data);
+          gl.texSubImage2D(gl.TEXTURE_2D, level, x, y, size, size, gl.RGBA, gl.UNSIGNED_BYTE, tilePixels(image, x, y, size));
+          if (this.gradual) CoverMipTexture.sendBudget -= size * size * 4;
         }
         if (levels & ~sampled) this.dirtyLevels.set(slot, levels & ~sampled);
         else this.dirtyLevels.delete(slot);
       }
-      // three assumes the defaults for every other upload.
-      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
-      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
-      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+      if (this.sharpening) this.sharpen(gl);
       renderer.state.unbindTexture();
-    } else this.dirtyLevels.clear();
+    } else {
+      this.dirtyLevels.clear();
+      if (!this.sharpening) return;
+      this.sharpening = false;
+      this.coverMinLod.value = 0;
+      CoverMipTexture.revision++;
+    }
+  }
+
+  /** Send the next rows of the finer levels, coarse to fine; a level is sampled once it is whole. */
+  private sharpen(gl: WebGL2RenderingContext) {
+    if (CoverMipTexture.sendBudget <= 0) return;
+    while (CoverMipTexture.sendBudget > 0 && this.coverMinLod.value > 0) {
+      const level = this.coverMinLod.value - 1, { data, width, height } = this.mipmaps[level], row = width * 4;
+      const from = this.sentRows, rows = Math.min(height - from, Math.max(1, Math.floor(CoverMipTexture.sendBudget / row)));
+      gl.texSubImage2D(gl.TEXTURE_2D, level, 0, from, width, rows, gl.RGBA, gl.UNSIGNED_BYTE, data.subarray(from * row, (from + rows) * row));
+      this.sentRows += rows;
+      if (this.sentRows < height) CoverMipTexture.sendBudget = 0;
+      else {
+        CoverMipTexture.sendBudget -= rows * row;
+        this.sentRows = 0;
+        this.coverMinLod.value = level;
+        this.dirtyLevels.set(0, (this.dirtyLevels.get(0) ?? 0) & ~(1 << level));
+      }
+    }
+    if (this.coverMinLod.value === 0) {
+      this.sharpening = false;
+      this.dirtyLevels.clear();
+    }
+    // Another frame shows what arrived, and sends the rest.
+    CoverMipTexture.revision++;
   }
 }
 

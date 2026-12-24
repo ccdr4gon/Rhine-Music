@@ -267,7 +267,8 @@ export class CardAppearance {
       const mat = mesh.material as THREE.MeshBasicMaterial;
       if (mesh.userData.albumCover) mesh.userData.coverDisposed = true;
       if (!mesh.userData.surface) {
-        mat.map?.dispose();
+        // The cover atlas may keep a returned copy's texture for the next lifted case.
+        if (!(mesh.userData.keepCover as (() => boolean) | undefined)?.()) mat.map?.dispose();
         // Returning labels own their canvas; the current case already uses a new
         // one. Release its pixel backing now instead of retaining it until GC.
         if (mesh.userData.printedLabel && (mat.map as THREE.CanvasTexture | null)?.isCanvasTexture) {

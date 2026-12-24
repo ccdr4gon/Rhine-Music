@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SRGBColorSpace, LinearMipmapNearestFilter, Group, Mesh, MeshLambertMaterial, PlaneGeometry, Texture, Vector4 } from 'three';
+import { SRGBColorSpace, LinearMipmapLinearFilter, Group, Mesh, MeshLambertMaterial, PlaneGeometry, Texture, Vector4 } from 'three';
 import { coverMipmaps, CoverMipTexture, filterCoverShader } from '../src/cover-filtering.ts';
 import { CoverAtlas, coverArtScale } from '../src/cover-atlas.ts';
 import { readFileSync } from 'node:fs';
@@ -41,7 +41,7 @@ test('each deep mip keeps independent covers, including a non-power-of-two atlas
   texture.setTile(1, coverMipmaps(solid(8, [0, 255, 0, 255]), 8));
   texture.setTile(431, coverMipmaps(solid(8, [0, 0, 255, 255]), 8));
   assert.equal(texture.colorSpace, SRGBColorSpace);
-  assert.equal(texture.minFilter, LinearMipmapNearestFilter);
+  assert.equal(texture.minFilter, LinearMipmapLinearFilter, 'the music pipeline reads between two levels at once');
   assert.equal(texture.generateMipmaps, false);
   assert.equal(texture.anisotropy, 1, 'hardware sampling must not reach adjacent tiles');
   assert.deepEqual(texture.mipmaps.map(({ width, height }) => [width, height]), [[128, 216], [64, 108], [32, 54], [16, 27]]);
@@ -67,15 +67,17 @@ test('slot refresh updates only its own rows at every level and preserves top/bo
   const gl = {
     TEXTURE_2D: 'TEXTURE_2D', RGBA: 'RGBA', UNSIGNED_BYTE: 'UNSIGNED_BYTE',
     UNPACK_FLIP_Y_WEBGL: 'flip', UNPACK_PREMULTIPLY_ALPHA_WEBGL: 'premultiply', UNPACK_ALIGNMENT: 'alignment',
-    UNPACK_ROW_LENGTH: 'row', UNPACK_SKIP_PIXELS: 'skipPixels', UNPACK_SKIP_ROWS: 'skipRows',
     pixelStorei(name, value) { store[name] = value; },
     getParameter() { throw new Error('reading GL state back waits for the GPU process'); },
     texSubImage2D(target, level, x, y, width, height, format, type, data) {
       assert.deepEqual([target, format, type], ['TEXTURE_2D', 'RGBA', 'UNSIGNED_BYTE']);
       assert.equal(bound.at(-1), handle, 'uploads into the atlas texture');
-      assert.equal(data, texture.mipmaps[level].data, 'reads the CPU level in place');
-      assert.equal(store.row, texture.mipmaps[level].width, 'rows step through the whole level');
-      assert.deepEqual([store.skipPixels, store.skipRows], [x, y], 'reads the tile at its own place');
+      // WebKit hands the GPU process everything from the first byte given to the end of the level.
+      assert.equal(data.byteLength, width * height * 4, 'only the tile\'s own bytes');
+      const { data: whole, width: across } = texture.mipmaps[level];
+      for (let row = 0; row < height; row++) assert.deepEqual(
+        [...data.slice(row * width * 4, (row + 1) * width * 4)],
+        [...whole.slice(((y + row) * across + x) * 4, ((y + row) * across + x + width) * 4)], 'taken from its place in the level');
       assert.deepEqual([store.flip, store.premultiply], [false, false]);
       uploads.push([level, [x, y], [x + width, y + height]]);
     },
@@ -97,7 +99,7 @@ test('slot refresh updates only its own rows at every level and preserves top/bo
   texture.flush(renderer);
   assert.deepEqual(uploads, [[0, [0, 0], [2, 2]], [1, [0, 0], [1, 1]]],
     'slot 2 is the lower-left tile at every level');
-  assert.deepEqual([store.row, store.skipPixels, store.skipRows], [0, 0, 0], 'three keeps its default unpack state');
+  assert.deepEqual(Object.keys(store).sort(), ['alignment', 'flip', 'premultiply'], 'three\'s default row length and skips are left alone');
   assert.deepEqual(bound, [handle, null], 'the texture binding is restored through three');
   texture.flush(renderer);
   assert.equal(uploads.length, 2, 'flushed tiles are not sent again');
@@ -113,6 +115,31 @@ test('slot refresh updates only its own rows at every level and preserves top/bo
     }
   }
   texture.dispose();
+});
+
+test('a new texture gets room for every level, and only its painted tiles are sent', () => {
+  const texture = new CoverMipTexture(16, 27, 8), sent = [], uploaded = {};
+  const gl = { TEXTURE_2D: 'TEXTURE_2D', RGBA: 'RGBA', UNSIGNED_BYTE: 'UNSIGNED_BYTE', pixelStorei() {},
+    texSubImage2D(_target, level, x, y, width, height, _format, _type, data) { sent.push([level, data.byteLength]); } };
+  let made = 0;
+  const renderer = { properties: { get: () => uploaded }, getContext: () => gl, state: { bindTexture() {}, unbindTexture() {} },
+    initTexture(given) {
+      assert.equal(given, texture);
+      assert.equal(texture.source.dataReady, false, 'three makes the levels without sending them');
+      Object.assign(uploaded, { __webglTexture: {}, __version: texture.version });
+      made++;
+    } };
+  texture.setTile(5, coverMipmaps(solid(8, [255, 0, 0, 255]), 8));
+  texture.flush(renderer);
+  assert.equal(made, 1);
+  assert.equal(texture.source.dataReady, true, 'a restored context sends everything again');
+  assert.deepEqual(sent, [[0, 256], [1, 64], [2, 16], [3, 4]], 'one tile, not the 432 of the atlas');
+  texture.flush(renderer);
+  assert.equal(made, 1);
+  // A larger atlas with the tiles of the old one: those are not marked, so three sends it whole.
+  const grown = texture.resized(28), whole = { ...renderer, properties: { get: () => ({}) }, initTexture() { throw new Error('has art that is not marked'); } };
+  grown.flush(whole);
+  texture.dispose(); grown.dispose();
 });
 
 test('interim art sends only the levels it changed; the finer ones wait for the sharp chain', () => {
@@ -160,6 +187,54 @@ test('interim art sends only the levels it changed; the finer ones wait for the 
   print.flush(renderer);
   assert.deepEqual(sent.splice(0), [0, 1, 2, 3]);
   print.dispose(); atlas.dispose();
+});
+
+test('a gradual print shows the shelf\'s sharpness at once, then sends its finer levels a frame\'s share at a time', () => {
+  const SIZE = 1024, share = 1.5 * 2 ** 20;
+  const levels = coverMipmaps(new Uint8Array(SIZE * SIZE * 4).fill(255), SIZE);
+  const print = new CoverMipTexture(1, 1, SIZE), sent = [], uploaded = { __webglTexture: {}, __version: print.version };
+  print.gradual = true;
+  const gl = { TEXTURE_2D: 'TEXTURE_2D', RGBA: 'RGBA', UNSIGNED_BYTE: 'UNSIGNED_BYTE', pixelStorei() {},
+    texSubImage2D(_target, level, x, y, width, height, _format, _type, data) {
+      assert.deepEqual([x, width, data.byteLength], [0, SIZE >> level, width * height * 4]);
+      assert.equal(data.byteOffset, y * width * 4, 'the rows it says');
+      sent.push([level, y, y + height]);
+    } };
+  const renderer = { properties: { get: () => uploaded }, getContext: () => gl, state: { bindTexture() {}, unbindTexture() {} } };
+  // A frame draws the print in more than one pass, each of which flushes.
+  const frame = () => { CoverMipTexture.sendBudget = share; for (let pass = 0; pass < 3; pass++) print.flush(renderer); return sent.splice(0); };
+  const bytes = (rows) => rows.reduce((sum, [level, from, to]) => sum + (SIZE >> level) * (to - from) * 4, 0);
+  try {
+    print.setTile(0, levels);
+    assert.equal(print.coverMinLod.value, 2, 'nothing finer than 256 texels is sampled before it is there');
+    const frames = [];
+    for (let revision = -1; revision !== CoverMipTexture.revision && frames.length < 20;) { revision = CoverMipTexture.revision; const rows = frame(); if (rows.length) frames.push(rows); }
+    assert.deepEqual(frames[0].slice(0, 9).map(([level]) => level), [2, 3, 4, 5, 6, 7, 8, 9, 10], 'the levels shown first go first');
+    assert.equal(frames.length, 4);
+    assert.ok(frames.every((rows) => bytes(rows) <= share), 'never more than a frame\'s share');
+    for (const level of [0, 1]) {
+      let next = 0;
+      for (const [, from, to] of frames.flat().filter((rows) => rows[0] === level)) { assert.equal(from, next); next = to; }
+      assert.equal(next, SIZE >> level, `level ${level} whole, every row once`);
+    }
+    assert.equal(print.coverMinLod.value, 0);
+    assert.deepEqual(frame(), [], 'and nothing twice');
+    // Another song before the last one was all there: its rows are never mixed with the old ones.
+    print.setTile(0, levels);
+    frame(); frame();
+    print.setTile(0, levels);
+    assert.equal(print.coverMinLod.value, 2);
+    assert.deepEqual(frame().filter(([level]) => level === 1), [[1, 0, 512]]);
+    // Handed to another case while it was sharpening: the old picture is not sent any further.
+    print.blank();
+    assert.deepEqual(frame(), []);
+    // The whole texture goes at once (a restored context): three sends every level.
+    print.setTile(0, levels);
+    uploaded.__version = -1;
+    assert.deepEqual(frame(), []);
+    assert.equal(print.coverMinLod.value, 0);
+  } finally { CoverMipTexture.sendBudget = Infinity; }
+  print.dispose();
 });
 
 test('cover art fills its texture and its quad keeps the art aspect inside the margin', () => {
@@ -245,6 +320,8 @@ test('a returning snapshot compiles against its own texture and its own quality 
     assert.notEqual(snapshot.material.map.coverScale, atlas.selected.material.map.coverScale);
     assert.deepEqual(snapshot.material.map.coverScale.value.toArray(), [0.5, 0.75]);
     assert.equal(snapshot.material.onBeforeRender, atlas.selected.material.onBeforeRender, 'returning copies upload their own art');
+    assert.notEqual(snapshot.material, atlas.selected.material);
+    assert.deepEqual(atlas.selected.material.map.coverScale.value.toArray(), [0, 0], 'the next lifted print is hidden until it has a picture');
   } finally {
     atlas?.dispose(); snapshot?.material.map.dispose(); snapshot?.material.dispose(); snapshot?.geometry.dispose();
     if (previousDocument === undefined) delete globalThis.document;
@@ -483,19 +560,36 @@ test('a lifted print shows the shelf tile at once, then its sharp chain; copies 
   const texture = atlas.selected.material.map;
   assert.equal(texture.coverMinLod.value, 2, 'coarser levels only while the 1024 px chain is painted');
   assert.deepEqual(texture.coverScale.value.toArray(), [0.9, 0.6]);
-  const copy = new Mesh(new PlaneGeometry());
+  const copy = new Mesh(new PlaneGeometry()), print = atlas.selected.material;
   atlas.snapshot(copy);
+  assert.equal(copy.material, print, 'the copy leaves with the print it shows, so nothing is sent to the GPU again');
+  assert.equal(copy.material.map, texture);
+  const next = atlas.selected.material.map;
+  assert.notEqual(next, texture);
   assert.equal(copy.material.map.coverMinLod.value, 2, 'a copy taken meanwhile keeps the interim print');
   const sharp = [...painter.jobs.entries()].filter(([, job]) => job.request.size === 1024).map(([id]) => id);
   assert.equal(sharp.length, 2, 'the selection and its unfinished copy each get the sharp chain');
   for (const id of sharp) await painter.finish(id, [0.9, 0.6]);
   await selection;
-  assert.equal(texture.coverMinLod.value, 0);
+  // The GPU has none of it yet: no finer than the shelf's tile until the rest is sent.
+  assert.equal(texture.coverMinLod.value, 2);
+  assert.equal(next.coverMinLod.value, 2);
+  texture.flush({ properties: { get: () => ({ __webglTexture: {}, __version: -1 }) } });
   assert.equal(copy.material.map.coverMinLod.value, 0);
   const unknown = record('b');
   void atlas.select(unknown);
-  assert.deepEqual(texture.coverScale.value.toArray(), [0, 0], 'no tile yet: hidden, never the previous album');
-  copy.material.map.dispose(); copy.material.dispose(); copy.geometry.dispose();
+  assert.deepEqual(next.coverScale.value.toArray(), [0, 0], 'no tile yet: hidden, never the previous album');
+  assert.deepEqual(texture.coverScale.value.toArray(), [0.9, 0.6], 'the copy keeps its picture');
+  // Back on the shelf (ArchiveAppearance.dispose), its texture serves the next print lifted.
+  copy.userData.coverDisposed = true;
+  assert.equal(copy.userData.keepCover(), true);
+  const second = new Mesh(new PlaneGeometry());
+  atlas.snapshot(second);
+  assert.equal(second.material.map, next);
+  assert.equal(atlas.selected.material.map, texture, 'no new texture');
+  assert.deepEqual(texture.coverScale.value.toArray(), [0, 0], 'and none of its old picture');
+  for (const mesh of [copy, second]) { mesh.material.dispose(); mesh.geometry.dispose(); }
+  next.dispose();
   atlas.dispose();
 });
 

@@ -5589,6 +5589,8 @@ async function start() {
       frameRequest = frameTimer = 0;
       frameToken++;
       frame(ms);
+      // `npm run bench:render` opens this page to time the two renderers on the machine it runs on.
+      if (new URLSearchParams(location.search).has("bench")) void import("./render/bench").then(({ benchRender }) => benchRender(scene!));
     });
   } catch (error) {
     console.error(error);
