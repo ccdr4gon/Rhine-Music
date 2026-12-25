@@ -1463,20 +1463,28 @@ test('a NetEase picture is one picture on any of its image servers, and the shel
   // title, artist and column).
   assert.match(apply, /const anchor = hadAlbums && \(!playerCurrent \|\| !!netease\.shownQueue\(\) \|\| liveCard\) \? moved\(previousIndex\) : -1;/);
   assert.match(apply, /const bareKey = \(items: MusicAlbum\[\], groups: MusicGenre\[\]\) =>\s*JSON\.stringify\(\[items\.map\(\(a\) => \[a\.id, a\.title, a\.artist, a\.genreId\]\), groups\.map\(\(g\) => \[g\.id, g\.name\]\)\]\);/);
-  assert.match(apply, /if \(scene && ready && !libraryRenderRetry && oldVisual !== visualKey\(albums, genres\) && anchor >= 0\) \{/);
-  assert.match(apply, /const target = selected;\s*selected = anchor;\s*scene\.relayout\(anchor\);\s*if \(target !== anchor\) select\(target\);\s*\} else if \(scene && ready && \(libraryRenderRetry \|\| oldVisual !== visualKey\(albums, genres\)\)\) \{/);
+  assert.match(apply, /if \(scene && ready && !libraryRenderRetry && oldVisual !== visualKey\(albums, genres\) && \(anchor >= 0 \|\| replaced\)\) \{/);
+  assert.match(apply, /const target = selected;\s*if \(anchor >= 0\) \{\s*selected = anchor;\s*scene\.relayout\(anchor\);\s*goesOn = target !== anchor;\s*if \(goesOn\) select\(target\);\s*\} else if \(!boot\?\.active && \(presentation\.phase === "archive" \|\| presentation\.phase === "detail"\)\) \{/);
+  // Kept as well when the selection's song has no case any more because NetEase's queue became another
+  // list (2026-12-25, a daily list: the shelf went blank, and an open details page or song scene closed
+  // and opened again, about 5 s): the lifted case stands beside the song the selection goes to, and the
+  // selection steps on from there.
+  assert.match(apply, /const replaced = anchor < 0 && records\.length > 0 && !!netease\.shownQueue\(\) && isQueueCase\(previousId\);/);
+  assert.match(apply, /wheelNavigation\.reset\(\);\s*const files = columnFiles\(fileLocation\(target\)\.lane\);\s*scene\.relayout\(files\[wrap\(files\.indexOf\(target\) - 1, files\.length\)\], true\);\s*goesOn = true;\s*select\(target, \{ axis: "row", direction: 1 \}\);\s*\} else scene\.relayout\(target\);[^\n]*\n\s*\} else if \(scene && ready && \(libraryRenderRetry \|\| oldVisual !== visualKey\(albums, genres\)\)\) \{/);
   assert.doesNotMatch(apply, /oldShape === shapeKey/, 'the same shape is no longer the only way to keep the shelf');
-  const keep = apply.slice(apply.indexOf('anchor >= 0) {'), apply.indexOf('} else if (scene && ready && (libraryRenderRetry'));
+  const keep = apply.slice(apply.indexOf('(anchor >= 0 || replaced)) {'), apply.indexOf('} else if (scene && ready && (libraryRenderRetry'));
+  assert.ok(keep.length > 1000, 'the whole branch');
   assert.doesNotMatch(keep, /refreshLibrary|presentation\.reset\(\)|\.hide\(true\)|libraryRebuilding = true/, 'nothing is torn down');
   // A selection on its way, and a hop waiting for one, keep their song.
   assert.match(keep, /const index = moved\(pending\.index\);\s*if \(index >= 0\) presentation\.pendingSelection = \{ \.\.\.pending, index, navigation: undefined \};\s*else presentation\.pendingSelection = undefined;/);
   assert.match(keep, /const index = moved\(gestureFor\);\s*gestureFor = index >= 0 \? index : undefined;/);
   // The song scene lists the selected column: again when its songs changed under the selection.
-  assert.match(apply, /if \(mode === "detail" && \(\(previousDetail !== detailKey\(\) && !coverOnly\) \|\| \(menu === "song" && shapeChanged\)\)\)\s*menu === "song" \? renderSongs\(\) : renderDetail\(\);/);
+  // (Not once more where the selection has gone on to another song: that change has written it.)
+  assert.match(apply, /if \(mode === "detail" && !goesOn && \(\(previousDetail !== detailKey\(\) && !coverOnly\) \|\| \(menu === "song" && shapeChanged\)\)\)\s*menu === "song" \? renderSongs\(\) : renderDetail\(\);/);
   // The scene keeps the lifted case, its motion and the camera; a column that came or went before
   // the selected one moves the view with it by whole columns, as rebaseCoordinates does.
   const scene = (await import('node:fs')).readFileSync(new URL('../src/scene.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-  const relayout = scene.slice(scene.indexOf('  relayout(index: number) {'), scene.indexOf('\n  }\n', scene.indexOf('  relayout(index: number) {')));
+  const relayout = scene.slice(scene.indexOf('  relayout(index: number, leaving = false) {'), scene.indexOf('\n  }\n', scene.indexOf('  relayout(index: number, leaving = false) {')));
   assert.doesNotMatch(relayout, /this\.lift =|this\.musicCamera =|this\.shoulder =|covers\.reset|musicPresentation|this\.outgoing = \[\]/);
   assert.match(relayout, /lane: nearestOccurrence\(location\.lane, before\.lane, archiveColumns\.length\),\s*row: nearestOccurrence\(location\.row, before\.row, columnFiles\(location\.lane\)\.length\),/);
   assert.match(relayout, /this\.coordinateOrigin\.lane -= lanes;\s*this\.laneFocus\.value \+= lanes;\s*this\.columnCamera\.value \+= lanes \* COLUMN_SPACING;/);
@@ -1496,7 +1504,7 @@ test('playlist columns are on by default once the queue is shown, say what is re
   assert.match(on, /默认同时按歌单分列（读取本机歌单，见下方），可单独关闭。/);
   assert.match(on, /id="netease-playlists" aria-describedby="netease-playlists-note" checked>/, 'on unless switched off');
   assert.match(on, /<label for="netease-playlists">按歌单分列<\/label>[\s\S]*?<p>默认打开。/);
-  for (const said of [/webdb\.dat，只读/, /你创建的歌单（含“我喜欢的音乐”）/, /编号、名称、歌曲数与封面地址/, /编号、歌名、歌手、专辑、时长和封面地址/, /来源歌单编号与名称/, /列旁标出歌单名称/, /其余各列里点一首歌的 ▶，网易云从这首歌开始播放那个歌单（见上方的网易云调试端口）/, /不读取收藏的歌单、账号、Cookie 或播放历史/, /Rhine 不保存歌单名称和歌曲列表/, /封面图片从网易云公开图片服务器加载，会留在界面缓存里/])
+  for (const said of [/webdb\.dat，只读/, /你创建的歌单（含“我喜欢的音乐”）/, /编号、名称、歌曲数与封面地址/, /编号、歌名、歌手、专辑、时长和封面地址/, /；并使用播放队列的来源：歌单的编号与名称，或它是哪一天的每日推荐。/, /列旁标出歌单名称/, /其余各列里点一首歌的 ▶，网易云从这首歌开始播放那个歌单（见上方的网易云调试端口）/, /不读取收藏的歌单、账号、Cookie 或播放历史/, /Rhine 不保存歌单名称和歌曲列表/, /封面图片从网易云公开图片服务器加载，会留在界面缓存里/])
     assert.match(on, said, 'the consent names what is read and what is not');
   // Since 2026-10-10 ("Play that playlist from the song you picked") the other columns play with their
   // playlist, and the port's consent names that third action, what it changes and what NetEase is given.
@@ -1642,7 +1650,7 @@ test('queue preference migration removes only the retired flag and triggers pers
   assert.match(app,/if \(preferences\.source !== currentSource \|\| earlierMode \|\| retiredPlayer \|\| earlierQueueSwitch\)/);
 });
 
-test('the NetEase session follows the playing song in the queue\'s own column and never pulls a browsing user back', async () => {
+test('NetEase song changes follow the live queue across columns and same-song updates preserve browsing', async () => {
   const { NeteaseSession } = await import('../src/netease_music/connector/session.ts');
   let debug = { available: true, trackId: '23', playback: 'playing', mode: 'playOrder', duration: 100, position: 5 };
   const ports = {
@@ -1674,13 +1682,33 @@ test('the NetEase session follows the playing song in the queue\'s own column an
   await session.refresh();
   session.followQueue();
   assert.deepEqual(followed, [[at('netease-track:21'), at('netease-track:23')]]);
-  // Browsing a playlist's column (Gamma, browse only): NetEase changing song does not pull the shelf back.
-  cursor = at('netease-list:4:41');
-  debug = { ...debug, trackId: '99' };
+  // Browsing another song in the same queue survives progress and pause updates.
+  cursor = at('netease-track:23');
+  session.queueFollowPaused = true;
+  debug = { ...debug, playback: 'paused', position: 24 };
   await session.refresh();
   session.followQueue();
   assert.equal(followed.length, 1);
-  assert.equal(session.queuePlaying, 'netease-track:99');
+  debug = { ...debug, trackId: '99' };
+  await session.refresh();
+  session.followQueue();
+  assert.deepEqual(followed[1], [at('netease-track:99'), at('netease-track:23')]);
+  // An unidentified reading followed by the same song also preserves the browsed column.
+  cursor = at('netease-list:4:41');
+  session.queueFollowPaused = true;
+  debug = { ...debug, available: false, trackId: undefined };
+  await session.refresh();
+  session.followQueue();
+  debug = { ...debug, available: true, trackId: '99' };
+  await session.refresh();
+  session.followQueue();
+  assert.equal(followed.length, 2);
+  debug = { ...debug, trackId: '21', playback: 'playing' };
+  await session.refresh();
+  session.followQueue();
+  session.followQueue();
+  assert.deepEqual(followed.slice(2), [[at('netease-track:21'), at('netease-list:4:41')]]);
+  assert.equal(session.queuePlaying, 'netease-track:21');
   assert.deepEqual(calls, [], 'following sends nothing to NetEase');
 });
 
@@ -2375,9 +2403,12 @@ test('following survives a rebuilt shelf: the song asked for with its playlist, 
   // NetEase moving its queue to or from the column of a song the user browses, by itself: the song is
   // still in its column with the other kind of key, and the user stays on it (never pulled to the song
   // NetEase plays; an open details page with it). Only a selection that was following goes along.
-  assert.match(block, /^const gone = playerCurrent && records\.length > 0 && records\[selected\]\?\.id !== previousId;\s*const jump = gone \? netease\.queueJump : undefined;\s*const asked = jump\?\.from && jump\.from === previousId \? records\.findIndex\(\(record\) => record\.id === jump\.key\) : -1;\s*(\/\/[^\n]*\n\s*)*const browsed = gone && netease\.queueFollowPaused && netease\.shownQueue\(\) \? moved\(previousIndex\) : -1;\s*if \(asked >= 0\) selected = asked;\s*else if \(browsed >= 0\) selected = browsed;\s*else if \(gone\) \{/);
+  // A song of 每日推荐 is asked for from no case (2026-12-25): the selection goes to it from wherever it was.
+  assert.match(block, /^const gone = playerCurrent && records\.length > 0 && records\[selected\]\?\.id !== previousId;\s*const jump = gone \? netease\.queueJump : undefined;\s*const listed = !!jump && \(!!jump\.daily \|\| \(!!jump\.from && jump\.from === previousId\)\);\s*const asked = listed \? records\.findIndex\(\(record\) => record\.id === jump!\.key\) : -1;\s*(\/\/[^\n]*\n\s*)*const browsed = gone && netease\.queueFollowPaused && netease\.shownQueue\(\) \? moved\(previousIndex\) : -1;\s*if \(asked >= 0\) selected = asked;\s*else if \(browsed >= 0\) selected = browsed;\s*else if \(gone\) \{/);
   assert.ok(app.indexOf('const moved = (index: number) => {') < app.indexOf('const browsed = gone'), 'where a case of the shelf as it was stands now');
   assert.ok(block.indexOf('if (asked >= 0) selected = asked;') < block.indexOf('netease.forgetQueueJumps();'), 'the request is not forgotten');
+  // Nor when the list came without the song asked for (NetEase cannot play it): its time says so then.
+  assert.match(block, /if \(!listed\) netease\.forgetQueueJumps\(\);/);
   // The playing song is asked of the queue just read, not of the last poll's key.
   assert.match(block, /const key = netease\.playingKey\(\);/);
   const session = (await import('node:fs')).readFileSync(new URL('../src/netease_music/connector/session.ts', import.meta.url), 'utf8');
@@ -2471,8 +2502,19 @@ test('playlist reordering preserves the lifted case, returning copies, wave phas
   const { nearestOccurrence, ROW_SPACING, COLUMN_SPACING } = await import('../src/archive-loop.ts');
   const { settlingWave } = await import('../src/motion.ts');
   const scene = readFileSync(new URL('../src/scene.ts', import.meta.url), 'utf8');
-  const start = scene.indexOf('  relayout(index: number) {');
-  const source = scene.slice(start, scene.indexOf('\n  }', start) + 4).replace('relayout(index: number)', 'function relayout(index)');
+  const start = scene.indexOf('  relayout(index: number, leaving = false) {');
+  assert.ok(start > 0);
+  const source = scene.slice(start, scene.indexOf('\n  }', start) + 4).replace('relayout(index: number, leaving = false)', 'function relayout(index, leaving = false)');
+  // The case takes the label and the print of the song at its new place, unless its own song has just
+  // left the shelf (`leaving`): it keeps both until it is back in its row. Prints of songs that left make
+  // room either way.
+  for (const leaving of [false, true]) {
+    const did = [], records = [{ title: 'new' }];
+    const apply = new Function('musicLibrary','records','fileLocation', `${source}; return relayout;`)(true, records, () => ({ lane: 0, row: 0, slot: 0 }));
+    const covers = { retain: list => did.push(['retain', list === records]), shows: () => false, select: song => did.push(['print', song.title]) };
+    apply.call({ loaded: true, looping: false, pacing: { invalidate() {} }, drawLabel: index => did.push(['label', index]), covers }, 0, leaving);
+    assert.deepEqual(did, [['retain', true], ...(leaving ? [] : [['label', 0], ['print', 'new']])], `leaving ${leaving}`);
+  }
   for (const location of [{lane:1,row:19,slot:51}, {lane:3,row:37,slot:133}, {lane:0,row:12,slot:12}]) {
     const apply = new Function('musicLibrary','records','fileLocation','nearestOccurrence','archiveColumns','columnFiles','ROW_SPACING','COLUMN_SPACING', `${source}; return relayout;`)(true,[{}],()=>location,nearestOccurrence,[0,1,2,3],()=>Array(31),ROW_SPACING,COLUMN_SPACING);
     const state = {loaded:true,looping:true,pacing:{invalidate(){}},drawLabel(){},selectedCell:{lane:1,row:35},coordinateOrigin:{lane:8,row:120},shoulder:{value:34.7,velocity:1.1},rail:{value:-14.18,velocity:0.4},laneFocus:{value:1.08,velocity:-0.3},columnCamera:{value:-5.1,velocity:0.6},lift:{value:1.62,velocity:2.5},outgoing:[{cell:{lane:1,row:34},lift:{value:0.8,velocity:-1.2}}],pulses:[{lane:1,row:35,time:4}],pendingPulse:{lane:1,row:36}};
@@ -2564,4 +2606,298 @@ test('mode button follows NetEase readings, serializes clicks, and stays unavail
   }
   assert.deepEqual(calls, ['playCycle']);
   assert.deepEqual(notices, []);
+});
+test('daily recommendations use the dates NetEase offers and play only an explicit song in the displayed day', async () => {
+  const { readFileSync } = await import('node:fs');
+  const script = readFileSync(new URL('../src-tauri/src/netease_music/connector/daily.js', import.meta.url), 'utf8');
+  const run = new (Object.getPrototypeOf(async () => {}).constructor)('findStore', 'date', 'trackId', script);
+  const song = id => ({ id, name: 'Song ' + id, artists: [{ name: 'Artist' }] });
+  const days = ['2026-12-12', '2026-12-15'];
+  const state = { host: { isVinylVip: true }, playing: {} };
+  const played = [];
+  const store = { getState: () => state, dispatch({ type, payload }) {
+    if (type === '@@router/CALL_HISTORY_METHOD') {
+      state['page:' + payload.args[0].slice(1)] = { trackList: {} };
+    } else if (type === 'page:dailyRecommend/getDailyRecommend') {
+      state['page:dailyRecommend'].result = { records: [song(10)] };
+    } else if (type === 'page:historyRecommend/getDates') {
+      state['page:historyRecommend'].dates = days;
+      return days;
+    } else if (type === 'page:historyRecommend/getHistorySongs') {
+      assert.equal(days[payload.index], payload.date);
+      state['page:historyRecommend'].trackList[payload.index] = [song(20 + payload.index)];
+    } else if (type === 'async:action/doAction') played.push(payload.data.from);
+    else assert.fail(type);
+  } };
+  const read = (day, track = null) => run(() => store, day, track);
+  assert.deepEqual((await read('today')).tracks, [{ id: '10', title: 'Song 10', artist: 'Artist' }]);
+  const past = await read('history');
+  assert.deepEqual(past.dates, [...days].reverse());
+  assert.equal(past.date, days[1]);
+  assert.equal((await read(days[0])).tracks[0].id, '20');
+  assert.equal((await read('2026-12-01')).error, 'date');
+  assert.equal((await read(days[1], '20')).error, 'changed');
+  assert.equal(played.length, 0);
+  assert.deepEqual(await read(days[1], '21'), { played: true });
+  assert.deepEqual(played.map(from => [from.assignedPlayId, from.listData[0].id]), [[21, 21]]);
+  // The day is handed over with the list, and NetEase saves it with its queue: the column's name comes
+  // from it (data/queue.ts dailyDate). A past day's is that day's noon; today's is now, with NetEase's
+  // trial mode for it, both as its own page hands them over. The account's id, which it adds, is not.
+  const { dailyDate } = await import('../src/netease_music/data/queue.ts');
+  assert.equal(dailyDate(played[0].sourceData.day), days[1]);
+  assert.equal('trialMode' in played[0], false);
+  assert.deepEqual(await read('today', '10'), { played: true });
+  assert.ok(Math.abs(Date.now() - Date.parse(played[1].sourceData.day)) < 60_000);
+  assert.equal(played[1].trialMode, 35);
+  assert.deepEqual(played.map(from => [from.scene, from.text, Object.keys(from.sourceData)]), [['historyRecommend', '历史日推', ['day']], ['dailyRecommend', '每日歌曲推荐', ['day']]]);
+  // NetEase empties its page's list as the user moves about in it (2026-12-25): a song chosen from the
+  // list shown in Rhine is looked for in the list loaded again before it is said to have changed.
+  state['page:dailyRecommend'].result = undefined;
+  assert.deepEqual(await read('today', '10'), { played: true });
+  state['page:historyRecommend'].trackList = {};
+  state['page:historyRecommend'].dates = [];
+  assert.deepEqual(await read(days[0], '20'), { played: true });
+  assert.equal(played.length, 4);
+  assert.equal((await read('today', '11')).error, 'changed', 'a song the day does not have');
+  state.host.isVinylVip = false;
+  assert.equal((await read(days[0], '20')).error, 'membership');
+  assert.equal(played.length, 4);
+});
+
+test('the column of a daily list is named 每日推荐-MMDD by the day NetEase makes it for, from 6:00', async () => {
+  // The owner, 2026-12-25: "播放列表的名字还是只显示“播放队列”，能不能改成每日推荐-MMDD".
+  const { dailyDate, queueName, queueLanes, isQueueCase, laneLibrary, QUEUE_LANE } = await import('../src/netease_music/data/queue.ts');
+  // Times of this PC, so that the check holds in any time zone.
+  const at = (...parts) => new Date(...parts).toISOString();
+  assert.equal(dailyDate(at(2026, 11, 25, 21, 30)), '2026-12-25');
+  assert.equal(dailyDate(at(2026, 11, 25, 6)), '2026-12-25');
+  assert.equal(dailyDate(at(2026, 11, 25, 5, 59)), '2026-12-24', 'until 6:00 it is still the day before\'s list');
+  assert.equal(dailyDate(at(2027, 0, 1, 1)), '2026-12-31');
+  assert.equal(dailyDate(new Date(2026, 11, 25, 12).getTime()), '2026-12-25', 'a number, as Date.now() gives');
+  for (const none of [undefined, '', 'yesterday']) assert.equal(dailyDate(none), undefined, String(none));
+  const daily = (history, ...parts) => ({ history, ...(parts.length ? { day: at(...parts) } : {}) });
+  assert.equal(queueName({ daily: daily(false, 2026, 11, 25, 9) }), '每日推荐-1225');
+  assert.equal(queueName({ daily: daily(false, 2026, 11, 25, 3) }), '每日推荐-1224');
+  assert.equal(queueName({ daily: daily(true, 2026, 0, 5, 12) }), '每日推荐-0105', 'a past day');
+  // No time saved with it (a double click on a song in NetEase's page): no date is made up.
+  assert.equal(queueName({ daily: daily(false) }), '每日推荐');
+  assert.equal(queueName({ daily: daily(true) }), '历史日推');
+  assert.equal(queueName({}), '播放队列', 'a queue from anywhere else');
+  assert.equal(queueName({ source: { id: '2', name: 'Beta' } }), 'Beta');
+  // On the shelf: a column of its own in front, live, its cases the queue's.
+  const lanes = queueLanes({ tracks: [laneTrack(90), laneTrack(91)], truncated: false, daily: daily(false, 2026, 11, 25, 9) }, lanePlaylists());
+  assert.deepEqual(laneShape(lanes)[0], [QUEUE_LANE, '每日推荐-1225', true, '90,91']);
+  assert.equal(lanes.length, 4);
+  // Every case of this shelf is one of NetEase's songs; a lone card of a media session is not (its song
+  // changes in place, applyLibrary).
+  const cases = laneLibrary(lanes).albums.map(album => album.id);
+  assert.deepEqual(cases.slice(0, 3), ['netease-track:90', 'netease-track:91', 'netease-list:1:11']);
+  assert.ok(cases.every(isQueueCase));
+  for (const other of ['external:n1', 'local:7', '', undefined]) assert.equal(isQueueCase(other), false, String(other));
+});
+
+test('a song chosen in 每日推荐 is waited for until its day\'s list is NetEase\'s queue; a refusal is said', async () => {
+  // 2026-12-25: nothing of it was tracked. The shelf sat still for a second or more, previous / next were
+  // refused, a queue file missing meanwhile emptied the shelf, a song NetEase cannot play was silent, and
+  // a slow answer was called a failure. Every song here is made up for the check.
+  const { NeteaseSession } = await import('../src/netease_music/connector/session.ts');
+  const { PLAY_UNANSWERED } = await import('../src/netease_music/connector/ports.ts');
+  const { dailyDate } = await import('../src/netease_music/data/queue.ts');
+  const now = new Date().toISOString(), today = { history: false, day: now };
+  let debug = { available: true, trackId: '23', playback: 'playing', mode: 'playOrder', duration: 100, position: 5 };
+  let queue = { status: 'queue', stamp: 'q1', truncated: false, tracks: [laneTrack(23), laneTrack(21)], source: { id: '2', name: 'Beta' } };
+  const asked = [], withOrigin = [];
+  let answer = async () => {};
+  const ports = {
+    queue: { async read(stamp, origin) { withOrigin.push(origin); return queue.status === 'queue' && stamp === queue.stamp ? { status: 'unchanged', stamp } : queue; } },
+    playlists: { async read() { return { status: 'playlists', stamp: 'p1', truncated: false, playlists: lanePlaylists() }; } },
+    debug: { async state() { return debug; }, async playDaily(...args) { asked.push(args); await answer(); }, async play() {}, async playPlaylist() {}, async seek() { return 0; }, async restart() {} },
+  };
+  const { connection, calls } = fixture([netease('n1')], NETEASE);
+  await connection.refresh();
+  let albums = [], cursor = 0, soon = 0;
+  const followed = [], notices = [];
+  const preferences = { playlistColumns: true };
+  const at = id => albums.findIndex(album => album.id === id);
+  const session = new NeteaseSession({
+    media: connection, preferences, recordId: index => albums[index]?.id, genreId: index => albums[index]?.genreId, indexOf: at,
+    selected: () => cursor, navigationSelection: () => cursor, canFollow: () => true, follow: index => { followed.push(albums[index].id); cursor = index; },
+    songChanged() {}, jumpChanged() {}, confirmSoon() { soon++; }, async refresh() {}, notify: message => notices.push(message),
+  }, ports);
+  const poll = async () => {
+    await session.refresh();
+    const shelf = session.shelf(connection.selected);
+    assert.ok(shelf, 'the shelf is never emptied');
+    session.queueLanesShown = shelf.lanes;
+    albums = shelf.library().albums;
+    session.followQueue();
+  };
+  const list = (stamp, ids, daily) => ({ status: 'queue', stamp, truncated: false, tracks: ids.map(id => laneTrack(id)), daily });
+  await poll();
+  // The user is somewhere else on the shelf.
+  cursor = at('netease-list:4:41');
+  session.queueFollowPaused = true;
+  let port;
+  answer = () => new Promise(resolve => { port = resolve; });
+  const request = session.playDaily('today', '71');
+  assert.deepEqual(asked, [['today', '71']]);
+  assert.equal(session.queueJump.timeout, 15000, 'its page may have to load the list first');
+  assert.equal(session.pendingOffShelf, true, '正在切换…: no case is that song yet');
+  assert.equal(session.pendingKey(), 'netease-track:71');
+  assert.equal(session.awaiting(), true);
+  assert.ok(soon > 0, 'NetEase is read again soon');
+  await session.playDaily('today', '71');
+  assert.equal(asked.length, 1, 'pressed again meanwhile: not sent again');
+  port();
+  await request;
+  assert.equal(session.queueJump.timeout, 6000, 'from its answer on as for any song');
+  // NetEase plays the song before it has saved its new queue, whose file is missing in between.
+  debug = { ...debug, trackId: '71' };
+  await poll();
+  assert.equal(session.queueJump.answered, true);
+  assert.equal(session.awaiting(), true);
+  assert.equal(session.outsideQueue(), false, 'previous / next are not refused');
+  for (const between of [{ status: 'missing' }, list('empty', [])]) {
+    queue = between;
+    await poll();
+    assert.equal(session.externalQueue.tracks.length, 2, 'the shelf stays');
+  }
+  // Somebody else's queue is not the list asked for.
+  queue = list('q2', [71, 72], { history: true, day: new Date(2026, 0, 5, 12).toISOString() });
+  await poll();
+  assert.equal(session.awaiting(), true, 'another day\'s list');
+  queue = list('q3', [70, 71, 72], today);
+  await poll();
+  await poll();
+  assert.equal(session.queueJump, undefined);
+  assert.equal(session.awaiting(), false, 'the poll goes back to its second');
+  assert.equal(albums[at('netease-track:71')].genreId, albums[0].genreId, 'the list is the first column');
+  assert.equal(session.queueFollowPaused, false, 'chosen by the user: the selection goes to it');
+  assert.equal(albums[cursor].id, 'netease-track:71');
+  assert.deepEqual([notices, calls], [[], []]);
+  // Another song of the list NetEase plays already: its file is written again, and nothing waits for more.
+  answer = async () => {};
+  await session.playDaily('today', '72');
+  debug = { ...debug, trackId: '72' };
+  await poll();
+  assert.equal(session.queueJump, undefined);
+  queue = { status: 'missing' };
+  await poll();
+  assert.equal(session.externalQueue.tracks.length, 3, 'still kept while NetEase writes it');
+  queue = list('q4', [70, 71, 72], today);
+  await poll();
+  queue = { status: 'missing' };
+  await session.refresh();
+  assert.equal(session.externalQueue, undefined, 'and a queue that is really gone goes');
+  queue = list('q5', [70, 71, 72], today);
+  await poll();
+  // Refused: the panel says why, nothing is waited for.
+  answer = async () => { throw new Error('请先在网易云退出私人 FM，再播放日推。'); };
+  await assert.rejects(session.playDaily('today', '70'), /私人 FM/);
+  assert.equal(session.queueJump, undefined);
+  assert.equal(session.awaiting(), false);
+  assert.deepEqual(notices, []);
+  // Sent, but not answered in time: NetEase may still do it, as for any request; said if it does not.
+  answer = async () => { throw new Error(PLAY_UNANSWERED); };
+  await session.playDaily('today', '70');
+  assert.equal(session.awaiting(), true);
+  session.queueJump.at -= 7000;
+  await poll();
+  assert.deepEqual(notices, ['网易云没有切换到选中的歌曲。']);
+  assert.equal(session.queueJump, undefined);
+  session.forgetQueueJumps();
+  // Without playlist columns the queue's origin is not read (its consent is that switch's): any queue read since is it.
+  preferences.playlistColumns = false;
+  withOrigin.length = 0;
+  answer = async () => {};
+  await session.playDaily('2026-12-22', '81');
+  debug = { ...debug, trackId: '81' };
+  queue = list('q6', [80, 81]);
+  await poll();
+  assert.equal(session.awaiting(), false);
+  assert.deepEqual([...new Set(withOrigin)], [false]);
+  assert.equal(session.queueName(), '播放队列');
+  // The day asked for is the one the list shown is of.
+  assert.equal(dailyDate(now), dailyDate(Date.now()));
+  await assert.rejects(new NeteaseSession({ media: undefined, preferences }, ports).playDaily('today', '71'), /请先连接网易云音乐/);
+});
+
+test('a list started in NetEase itself is looked for at once, and until it is read nothing is refused or emptied', async () => {
+  // 2026-12-25: NetEase plays the song 0.3 to 1 s before it saves the new queue; for that time Rhine took
+  // it for a song outside the queue (previous / next refused) and an absent file for no queue at all.
+  const { NeteaseSession } = await import('../src/netease_music/connector/session.ts');
+  let debug = { available: true, trackId: '23', playback: 'playing', mode: 'playOrder', duration: 100, position: 5 };
+  let queue = { status: 'queue', stamp: 'q1', truncated: false, tracks: [laneTrack(23), laneTrack(21)] };
+  const ports = {
+    queue: { async read() { return queue; } }, playlists: { async read() { return { status: 'missing' }; } },
+    debug: { async state() { return debug; }, async play() {}, async playPlaylist() {}, async seek() { return 0; }, async restart() {} },
+  };
+  const { connection } = fixture([netease('n1')], NETEASE);
+  await connection.refresh();
+  const make = () => new NeteaseSession({
+    media: connection, preferences: { playlistColumns: false }, recordId: () => undefined, genreId: () => undefined, indexOf: () => -1,
+    selected: () => 0, navigationSelection: () => 0, canFollow: () => false, follow() {}, songChanged() {}, jumpChanged() {}, confirmSoon() {}, async refresh() {}, notify() {},
+  }, ports);
+  const session = make();
+  const poll = async (which = session) => { await which.refresh(); which.followQueue(); };
+  await poll();
+  assert.equal(session.awaiting(), false);
+  debug = { ...debug, trackId: '21' };
+  await poll();
+  assert.equal(session.awaiting(), false, 'the next song of the same queue');
+  debug = { ...debug, trackId: '90' };
+  await poll();
+  assert.equal(session.awaiting(), true);
+  assert.equal(session.outsideQueue(), false);
+  queue = { status: 'missing' };
+  await poll();
+  assert.equal(session.externalQueue?.tracks.length, 2);
+  queue = { status: 'queue', stamp: 'q2', truncated: false, tracks: [laneTrack(90), laneTrack(91)] };
+  await poll();
+  assert.equal(session.awaiting(), false);
+  assert.equal(session.outsideQueue(), false);
+  // A song NetEase never adds to its queue: after 2.5 s it is one outside it.
+  debug = { ...debug, trackId: '55' };
+  queue = { status: 'unchanged', stamp: 'q2' };
+  await poll();
+  assert.equal(session.outsideQueue(), false);
+  session.queueDueAt -= 2600;
+  assert.equal(session.awaiting(), false);
+  assert.equal(session.outsideQueue(), true);
+  // Nor is anything awaited for the song NetEase already played when Rhine connected, or for private FM.
+  queue = { status: 'queue', stamp: 'q2', truncated: false, tracks: [laneTrack(90), laneTrack(91)] };
+  const late = make();
+  await poll(late);
+  assert.deepEqual([late.awaiting(), late.outsideQueue()], [false, true]);
+  queue = { status: 'unchanged', stamp: 'q2' };
+  debug = { ...debug, trackId: '56', mode: 'playFm' };
+  await poll(late);
+  assert.equal(late.awaiting(), false);
+});
+
+test('每日推荐 says why a song was not played where the user can see it: in the panel, else as a notice', async () => {
+  const { showDailyPanel } = await import('../src/daily-panel.ts');
+  const element = () => ({ children: [], isConnected: true, setAttribute() {}, append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; } });
+  const before = { document: globalThis.document, Option: globalThis.Option };
+  globalThis.document = { createElement: element };
+  globalThis.Option = function (text, value) { return { text, value }; };
+  try {
+    const select = { ...element(), disabled: false, value: '' }, body = element(), said = [];
+    let refuse, finished = 0;
+    showDailyPanel(select, body, async () => ({ date: 'today', dates: [], historyAvailable: true, tracks: [{ id: '10', title: 'Song 10', artist: 'Artist' }] }),
+      () => new Promise((_, reject) => { refuse = reject; }), () => { finished++; }, message => said.push(message));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const [status, rows] = body.children, row = rows.children[0];
+    let pressed = row.onclick();
+    assert.match(status.textContent, /正在请求播放 Song 10/);
+    refuse(new Error('first reason'));
+    await pressed;
+    assert.deepEqual([status.textContent, said, select.disabled], ['first reason', [], false]);
+    // Closed while the request was under way.
+    pressed = row.onclick();
+    select.isConnected = false;
+    refuse('second reason');
+    await pressed;
+    assert.deepEqual([said, finished], [['second reason'], 0]);
+  } finally { Object.assign(globalThis, before); }
 });

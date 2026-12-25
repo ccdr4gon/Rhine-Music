@@ -21,7 +21,7 @@ import "./music-chrome.css";
 import "./music-shelf.css";
 import "./music-detail.css";
 import "./song-scene.css";
-import { caseSong, laneTrackKey, queueTrackKey } from "./netease_music/data/queue";
+import { caseSong, isQueueCase, laneTrackKey, queueTrackKey } from "./netease_music/data/queue";
 import { NETEASE_NAME, isNeteaseSource } from "./netease_music/connector/player";
 import { NeteaseSession, PORT_BLOCK_NOTICE, type PortBlock } from "./netease_music/connector/session";
 import { PORT_NEEDS_LOOK, PORT_WORDS, queueSettingMarkup } from "./netease_music/connector/settings";
@@ -75,6 +75,7 @@ import {
   playlistShelf, playlistSongs, playlistQueue, introductionFits, type LocalShelf, type LocalSong,
 } from "./local_music/data/playlists";
 import { escapeHtml as esc } from "./html";
+import { showDailyPanel } from "./daily-panel";
 import { setupMusicTitleLayout, setupDetailTitle } from "./music-title";
 import { setupMusicTextMotion, setupRollingNumber } from "./music-text-motion";
 import { setupTransportTitle } from "./music-transport-title";
@@ -94,7 +95,7 @@ import { SONG_VIEW } from "./song-pose";
 import { MUSIC_COVER, MUSIC_MODEL } from "./music-model";
 
 type Theme = "day" | "night";
-type Panel = "library" | "search" | "settings" | "sources" | null;
+type Panel = "library" | "search" | "settings" | "sources" | "daily" | null;
 /**
  * The current source: 本地音乐, or a player (the owner, 2026-10-06: no modes any more, only
  * sources). The page shows one of them, as its address says (`?source=player`, set by main.rs from
@@ -273,8 +274,8 @@ const netease = new NeteaseSession({
   indexOf: (id) => records.findIndex((record) => record.id === id),
   selected: () => selected,
   navigationSelection,
-  canFollow: () => ready && !boot?.active && !panel && !libraryRebuilding,
-  follow: (index, from) => select(index, rowNavigation(from, index)),
+  canFollow: () => ready && !boot?.active && !libraryRebuilding,
+  follow: selectPlayingSong,
   songChanged: () => {
     updateQueueRows();
     updateSelection();
@@ -402,6 +403,7 @@ stage.innerHTML = `
     <nav class="music-topnav" aria-label="音乐终端导航">
       <div class="topnav-modes" id="topnav-modes">
         ${sourceButtons()}
+        ${playerCurrent ? '<button data-action="daily" hidden>每日推荐</button>' : ""}
         <div class="topnav-theme"><span class="topnav-menu-only" aria-hidden="true">主题</span><div class="theme-switch" role="group" aria-label="主题">${(["day", "night"] as Theme[]).map((t) => `<button data-theme="${t}" aria-label="${themeNames[t]}主题" aria-pressed="${preferences.theme === t}">${themeNames[t]}</button>`).join("")}</div></div>
         <button data-action="settings" aria-label="设置">设置<i class="topnav-menu-value topnav-menu-square" aria-hidden="true"></i></button>
         <button data-action="search" aria-label="搜索">搜索<em class="topnav-menu-value">/</em></button>
@@ -915,7 +917,8 @@ const presentation = new MusicPresentation({
       songStay = false;
       if (section.hidden || section.dataset.transition === "closing" || section.dataset.transition === "closed") {
         songTransition.show(preferences.reduced);
-        pendingSongFocus = true;
+        // (Under an open panel the focus stays there; closing it gives it back to where it was.)
+        pendingSongFocus = !panel;
       }
       section.inert = !!panel;
       section.setAttribute("aria-hidden", "false");
@@ -936,7 +939,7 @@ const presentation = new MusicPresentation({
     detailNumbers?.code.setEnabled(!preferences.reduced);
     detailNumbers?.total.setEnabled(!preferences.reduced);
     documentDecryption.reset(content, preferences.reduced || swapped);
-    pendingDetailFocus = !detailKeepFocus;
+    pendingDetailFocus = !detailKeepFocus && !panel;
     detailKeepFocus = false;
     detailFocusTries = 0;
   },
@@ -1505,12 +1508,12 @@ async function applyLibrary() {
   // queue: the case it was asked from is gone, and the song asked for has a case of the queue's
   // own in the same column. The selection moves to it, and the request stands until NetEase
   // reports the song.
+  // A song asked for with its day's list in 每日推荐 is gone to as well, from wherever the user was.
   const gone = playerCurrent && records.length > 0 && records[selected]?.id !== previousId;
   const jump = gone ? netease.queueJump : undefined;
-  const asked = jump?.from && jump.from === previousId ? records.findIndex((record) => record.id === jump.key) : -1;
-  // NetEase moved its queue to or from the column of a song the user is browsing, by itself: the song
-  // only took the other kind of key and is still in its column, where the user stays (网易云自己换歌时，
-  // 用户浏览别处时不把画面拉回), an open details or song scene with it.
+  const listed = !!jump && (!!jump.daily || (!!jump.from && jump.from === previousId));
+  const asked = listed ? records.findIndex((record) => record.id === jump!.key) : -1;
+  // Preserve browsing across a queue rebuild. followQueue handles a change of playing song.
   const browsed = gone && netease.queueFollowPaused && netease.shownQueue() ? moved(previousIndex) : -1;
   if (asked >= 0) selected = asked;
   else if (browsed >= 0) selected = browsed;
@@ -1519,8 +1522,9 @@ async function applyLibrary() {
     // stopped being the queue (the queue's cases have keys of their own). Nothing to play:
     // follow NetEase again from the song it plays now, whichever column that is. Asked of
     // the new queue (queuePlaying is still the last poll's), and never left in a column that
-    // is not the queue, where following stops.
-    netease.forgetQueueJumps();
+    // is not the queue, where following stops. (A list asked for that came without the song asked
+    // for, one NetEase cannot play: the request stands, and says so when its time is up.)
+    if (!listed) netease.forgetQueueJumps();
     netease.queueFollowPaused = false;
     const key = netease.playingKey();
     const playing = key ? records.findIndex((record) => record.id === key) : -1;
@@ -1549,8 +1553,13 @@ async function applyLibrary() {
   const liveCard = playerCurrent && !netease.shownQueue() && previousRecords.length === 1 && records.length === 1
     && previousId === currentAlbum()?.id;
   const anchor = hadAlbums && (!playerCurrent || !!netease.shownQueue() || liveCard) ? moved(previousIndex) : -1;
+  // NetEase's queue became a list without the song the selection rests on (a daily list, an album).
+  const replaced = anchor < 0 && records.length > 0 && !!netease.shownQueue() && isQueueCase(previousId);
   const shapeChanged = oldShape !== shapeKey(albums, genres);
-  if (scene && ready && !libraryRenderRetry && oldVisual !== visualKey(albums, genres) && anchor >= 0) {
+  // Whether the selection goes on to another song from here: an open details page or song list is then
+  // written by that change, as at any other, and not again below (which veiled the album's name anew).
+  let goesOn = false;
+  if (scene && ready && !libraryRenderRetry && oldVisual !== visualKey(albums, genres) && (anchor >= 0 || replaced)) {
     // NetEase's queue moved to another playlist, or back, or NetEase's playlists were read again (or
     // a scan changed 本地音乐's playlists, where a song keeps its key), and the song the selection
     // rests on is still in its column. The cases took other keys, and
@@ -1574,9 +1583,23 @@ async function applyLibrary() {
       gestureFor = index >= 0 ? index : undefined;
     }
     const target = selected;
-    selected = anchor;
-    scene.relayout(anchor);
-    if (target !== anchor) select(target);
+    if (anchor >= 0) {
+      selected = anchor;
+      scene.relayout(anchor);
+      goesOn = target !== anchor;
+      if (goesOn) select(target);
+    } else if (!boot?.active && (presentation.phase === "archive" || presentation.phase === "detail")) {
+      // Its song has no case any more, and nothing is torn down for that either (2026-12-25, a daily
+      // list started: the shelf went blank, and open details or the song scene closed and opened
+      // again, about 5 s). The lifted case takes the place before the one the selection goes to, with
+      // the song it still shows, and the selection steps on: it goes back as the new one rises, in
+      // the details and the song scene too, as at any other change of song.
+      wheelNavigation.reset();
+      const files = columnFiles(fileLocation(target).lane);
+      scene.relayout(files[wrap(files.indexOf(target) - 1, files.length)], true);
+      goesOn = true;
+      select(target, { axis: "row", direction: 1 });
+    } else scene.relayout(target); // A scene on its way: its case takes the new song where it is.
   } else if (scene && ready && (libraryRenderRetry || oldVisual !== visualKey(albums, genres))) {
     const reopen = presentation.openingOrDetail;
     const reopenMenu = menu;
@@ -1662,10 +1685,10 @@ async function applyLibrary() {
   updateSelection();
   // The song scene lists the selected column: again when its songs changed under the selection.
   // (The details of a lone live card do not show its picture.)
-  if (mode === "detail" && ((previousDetail !== detailKey() && !coverOnly) || (menu === "song" && shapeChanged)))
+  if (mode === "detail" && !goesOn && ((previousDetail !== detailKey() && !coverOnly) || (menu === "song" && shapeChanged)))
     menu === "song" ? renderSongs() : renderDetail();
   // The same song's details: its place in its column, and the column's length, as they are now.
-  else if (mode === "detail" && menu === "detail") refreshDetailHead();
+  else if (mode === "detail" && !goesOn && menu === "detail") refreshDetailHead();
   if (panel === "search") refreshSearchPanel();
   updateStatus();
 }
@@ -1804,14 +1827,15 @@ function syncNowPlaying() {
   syncSourceButton();
 }
 /**
- * The name of the column the selection stands in: a playlist (or 播放队列 while the queue is the
- * one column), the connected player for a lone live track, or the main folder's playlist locally.
+ * The name of the column the selection stands in: a playlist (or, while the queue is the one column,
+ * 播放队列 or its daily list's day), the connected player for a lone live track, or the main folder's
+ * playlist locally.
  */
 function columnName() {
   if (externalMedia) {
     const source = externalMedia.selected;
     if (!netease.shownQueue()) return source ? isNeteaseSource(source) ? NETEASE_NAME : source.name : "";
-    return netease.laneAt()?.name ?? "播放队列";
+    return netease.laneAt()?.name ?? netease.queueName();
   }
   return archiveColumns[fileLocation(selected).lane] ?? "";
 }
@@ -2157,6 +2181,7 @@ function renderSongs() {
       indexOf: (key) => index.get(key) ?? -1,
       time,
       lane: lane && { name: lane.name, live: lane.live },
+      name: netease.queueName(),
       column: { number: fileLocation(selected).lane + 1, total: archiveColumns.length },
     });
   })() : localSongModel();
@@ -2487,6 +2512,9 @@ function goToPlaying() {
   const target = backTarget(), cursor = navigationSelection();
   if (target < 0) return;
   netease.queueFollowPaused = false;
+  selectPlayingSong(target, cursor);
+}
+function selectPlayingSong(target: number, cursor: number) {
   wheelNavigation.reset();
   const from = fileLocation(cursor).lane, to = fileLocation(target).lane;
   if (from === to) {
@@ -2904,7 +2932,8 @@ function syncPlayNote() {
   const cursor = navigationSelection(), key = records[cursor]?.id;
   let status = "", number = "", playing = -1;
   if (key && (!playerCurrent || netease.shownQueue())) {
-    if (playerCurrent && netease.isPending(key)) status = "正在切换…";
+    // (Also for a daily song whose list is not on the shelf yet: it has no case of its own.)
+    if (playerCurrent && (netease.isPending(key) || netease.pendingOffShelf)) status = "正在切换…";
     else {
       playing = playingRecord();
       if (playing >= 0 && playing !== cursor)
@@ -3407,6 +3436,9 @@ function updateExternalControls() {
   if (!externalMedia) return;
   syncSourcesAlert();
   const source = externalMedia.selected;
+  const dailyButton = document.querySelector<HTMLButtonElement>('[data-action="daily"]');
+  if (dailyButton) dailyButton.hidden = !netease.isCurrent;
+  if (panel === "daily" && !netease.isCurrent) closePanel();
   // ... and the header's now-playing slot with it.
   updateStatus();
   syncPlayButton();
@@ -3697,7 +3729,6 @@ async function controlExternal(action: MediaAction, position?: number) {
   const pending = externalMedia.control(action, position);
   updateExternalControls();
   const sent = await pending;
-  if (sent && (action === "previous" || action === "next")) netease.followNextAt = performance.now();
   if (externalMedia.error) {
     const error = externalMedia.error;
     // A seek that did not happen: the timeline shows the player's next reading at once.
@@ -3923,6 +3954,7 @@ function panelTabStops() {
 }
 /** `instant`: shown at once, without its entrance (the panel a source switch keeps open). */
 function openPanel(next: Panel, instant = false) {
+  if (next === "daily" && !netease.isCurrent) return;
   if (!next) return closePanel();
   if (next === "sources" || (playerCurrent && next === "library")) {
     settingsSection = "source";
@@ -3941,6 +3973,7 @@ function openPanel(next: Panel, instant = false) {
   panel = next;
   // The words the header has for each (播放器, 音乐库, 搜索, 设置), and the index's name.
   const titles = {
+    daily: ["DAILY RECOMMENDATIONS", "每日推荐", "日推日期"],
     library: ["MUSIC LIBRARY", "音乐库", "音乐库分类"],
     search: ["FIND MUSIC", "搜索", "按歌单筛选"],
     settings: ["SYSTEM SETTINGS", "设置", "设置分类"],
@@ -3960,7 +3993,9 @@ function openPanel(next: Panel, instant = false) {
   const head = `<div class="settings-head">${search
     ? '<div class="panel-search"><svg viewBox="0 0 15 15" aria-hidden="true"><circle cx="6.2" cy="6.2" r="5"/><path d="M10 10l4 4"/></svg><input id="album-search" type="search" placeholder="歌曲、歌手、专辑、歌单…" aria-label="搜索歌曲" autocomplete="off" spellcheck="false"><span class="search-count" id="search-count" role="status"></span></div>'
     : '<span class="settings-count" aria-hidden="true"></span>'}<button data-action="close-panel" aria-label="关闭">×</button></div>`;
-  const index = `<div class="settings-tabs" role="${search ? "radiogroup" : "tablist"}" aria-orientation="vertical" aria-label="${titles[next][2]}"></div>`;
+  const index = next === "daily"
+    ? '<label class="daily-date">日推日期<select id="daily-date"><option value="today">今天</option><option value="history">历史日推…</option></select></label>'
+    : `<div class="settings-tabs" role="${search ? "radiogroup" : "tablist"}" aria-orientation="vertical" aria-label="${titles[next][2]}"></div>`;
   // 搜索's field comes before its playlists, as a narrow window stacks them (and Tab goes field, ×, playlists, results).
   $("#music-panel-root").innerHTML = `<div class="music-panel-scrim settings-scrim" data-action="dismiss-panel"><section class="music-panel settings-panel" data-panel="${next}" role="dialog" aria-modal="true" aria-labelledby="music-panel-title">${["tl", "tr", "bl", "br"].map((corner, i) => `<i class="settings-corner" data-corner="${corner}" style="--c: ${i}" aria-hidden="true"></i>`).join("")}<div class="panel-heading settings-title"><small>${titles[next][0]}</small><h2 id="music-panel-title">${titles[next][1]}</h2></div>${search ? head + index : index + head}<div id="panel-body" class="settings-body">${search ? '<div id="album-results" class="panel-rows"></div>' : '<div id="panel-tabpanel" class="panel-rows" role="tabpanel"></div>'}</div></section></div>`;
   // The empty page too (no player connected): nothing behind the dialog takes the focus.
@@ -3983,6 +4018,12 @@ function openPanel(next: Panel, instant = false) {
   panelLayout.observe(scrim);
   libraryRootTyped = undefined;
   if (search) renderSearchPanel();
+  else if (next === "daily") {
+    const body = $("#panel-tabpanel");
+    body.removeAttribute("role");
+    showDailyPanel($<HTMLSelectElement>("#daily-date"), body, day => netease.daily(day),
+      (day, id) => netease.playDaily(day, id), () => { if (panel === "daily" && !panelClosing) closePanel(); }, notify);
+  }
   else {
     renderPanelIndex();
     renderPanelSection();
@@ -3992,6 +4033,7 @@ function openPanel(next: Panel, instant = false) {
   if (!instant) playPanelMotion("enter");
   (
     document.querySelector<HTMLElement>("#album-search") ||
+    document.querySelector<HTMLElement>("#daily-date") ||
     document.querySelector<HTMLElement>('#music-panel-root [role="tab"][aria-selected="true"]') ||
     $("#music-panel-root button")
   )?.focus({ preventScroll: true });
@@ -4813,6 +4855,9 @@ document.addEventListener("click", (e) => {
     return;
   }
   switch (action) {
+    case "daily":
+      openPanel("daily");
+      break;
     // A panel's index (and 设置's 快捷键 below: shortcutsMarkup).
     case "panel-tab":
       setPanelSection(target.dataset.panelTab ?? "");
@@ -5214,7 +5259,7 @@ document.addEventListener("keydown", (e) => {
   if (stage.dataset.chromeMenu === "open") {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      const items = [...$("#topnav-modes").querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+      const items = [...$("#topnav-modes").querySelectorAll<HTMLButtonElement>("button:not(:disabled):not([hidden])")];
       const at = items.indexOf(document.activeElement as HTMLButtonElement), step = e.key === "ArrowDown" ? 1 : -1;
       items[at < 0 ? (step > 0 ? 0 : items.length - 1) : (at + step + items.length) % items.length]?.focus();
       return;

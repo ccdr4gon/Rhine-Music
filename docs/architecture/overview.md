@@ -35,7 +35,7 @@ src/
   netease_music/
     data/                  播放队列与歌单，以及它们在专辑架上的列与记录（queue.ts）
     connector/             原生命令（ports.ts）、进度时钟（playback-clock.ts）、识别与名称（player.ts）、面板开关与说明（settings.ts）、
-                           会话（session.ts：读取队列、歌单与调试端口，点播放时播放选中的歌，跟随与跳转）
+                           会话（session.ts：读取队列、歌单与调试端口，点播放时播放选中的歌，播放每日推荐，跟随与跳转）
   qq_music/
     data/                  当前曲目（now-playing.ts）：它的会话报告的内容，以“QQ音乐”命名，只在内存中，不读取任何文件
     connector/             识别与名称（player.ts），不调用任何原生命令
@@ -50,7 +50,8 @@ src-tauri/src/
   local_music/connector/   api.rs（本地音乐的 /api/ 路由：曲库、扫描、设置、规则、在线资料、foobar2000、音频与封面）
   netease_music/           mod.rs（标识 netease 与名称 网易云音乐）
   netease_music/data/      queue.rs（playingList）、playlists.rs（webdb.dat，只读）
-  netease_music/connector/ mod.rs（按应用标识识别）、window.rs（没有媒体会话时的窗口标题与全局媒体键）、debug_port.rs（127.0.0.1:9233）
+  netease_music/connector/ mod.rs（按应用标识识别）、window.rs（没有媒体会话时的窗口标题与全局媒体键）、debug_port.rs（127.0.0.1:9233）、
+                           daily.js（在网易云页面里读取每日推荐，或从其中一首歌开始播放，由 debug_port.rs 发送）
   qq_music/                mod.rs（标识 qqmusic 与名称 QQ音乐）、data/mod.rs（now_playing：会话的当前曲目，只在内存中）、
                            connector/mod.rs（只按完整的应用标识 QQMusic.exe 识别）
 ```

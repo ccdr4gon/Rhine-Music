@@ -601,6 +601,9 @@ test('a playlist column lists itself: its name, and that it is a playlist rather
   const plain = queueModel(tracks, { selected: tracks[1] });
   assert.deepEqual(plain.tab, { label: 'QUEUE', digits: 2, name: '播放队列' });
   assert.equal(plain.label, '播放队列');
+  // The one column of a queue that is a daily list is called so (2026-12-25); it is still the QUEUE.
+  const daily = queueModel(tracks, { name: '每日推荐' });
+  assert.deepEqual([daily.label, daily.listLabel, daily.title, daily.tab.name], ['每日推荐', '每日推荐', '每日推荐', '播放队列']);
   // The queue's own column: still the queue, named after its playlist; the tab numbers the column.
   const live = queueModel(tracks, { selected: tracks[1], lane: { name: 'Road <Trip>', live: true }, column: { number: 3, total: 7 } });
   assert.deepEqual(live.tab, { label: 'PLAYLIST', number: 3, total: 7, digits: 2, name: '歌单 3 / 7' });

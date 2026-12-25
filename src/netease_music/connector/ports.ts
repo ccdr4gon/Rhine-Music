@@ -6,7 +6,7 @@ import type { DebugState, PlaylistsReply, QueueReply } from "../data/queue";
 // (each read only after the user switched it on) and its local debugging port. The command
 // names are the client's own (src-tauri/src/main.rs, src-tauri/permissions/music.toml).
 export interface QueuePort {
-  /** `source` asks for the playlist the queue came from as well (playlist columns are on). */
+  /** `source` asks for the playlist or daily list the queue came from as well (playlist columns are on). */
   read(stamp?: string, source?: boolean): Promise<QueueReply>;
 }
 export interface PlaylistPort {
@@ -35,6 +35,10 @@ export const PORT_NO_REPLY = "网易云调试端口没有及时回应";
 export const PLAY_UNANSWERED = "网易云还没有回应这次请求";
 
 export interface DebugPort {
+  /** A day's recommendations as NetEase's own page has them; only when the 每日推荐 panel asks. */
+  daily?(date: string): Promise<DailyRecommendations>;
+  /** Ask NetEase to play that day's list from one of its songs: its queue becomes the list. */
+  playDaily?(date: string, trackId: string): Promise<void>;
   state(): Promise<DebugState>;
   setMode?(mode: PlaybackMode): Promise<void>;
   /** Ask NetEase to play a song that is already in its queue; the queue order is untouched. */
@@ -59,7 +63,21 @@ export interface DebugPort {
   /** Close NetEase and start it again with the debugging port. Only from an explicit button. */
   restart(): Promise<void>;
 }
+export interface DailyRecommendations {
+  date: string;
+  dates: string[];
+  historyAvailable: boolean;
+  tracks: { id: string; title: string; artist: string }[];
+}
 export const nativeDebugPort: DebugPort = {
+  async daily(date) {
+    if (!window.__TAURI__) throw new Error("每日推荐需要 Windows 客户端。");
+    return window.__TAURI__.core.invoke<DailyRecommendations>("netease_daily", { date, trackId: null });
+  },
+  async playDaily(date, trackId) {
+    if (!window.__TAURI__) throw new Error("播放每日推荐需要 Windows 客户端。");
+    await window.__TAURI__.core.invoke("netease_daily", { date, trackId });
+  },
   async state() {
     if (!window.__TAURI__) return { available: false };
     return window.__TAURI__.core.invoke<DebugState>("netease_debug_state");

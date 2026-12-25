@@ -9,10 +9,42 @@ export interface QueueSource {
   id: string;
   name: string;
 }
+/** The daily recommendation list (每日推荐) a queue was started from, when every song in it was. */
+export interface QueueDaily {
+  /** A past day's list, from NetEase's page of those (历史日推). */
+  history: boolean;
+  /**
+   * The time NetEase saved with the list, an ISO time in UTC: when it was started, or noon of the
+   * past day chosen in Rhine's 每日推荐. Absent when it saved none (a double click on a song there).
+   */
+  day?: string;
+}
 export type QueueReply =
   | { status: "missing" }
   | { status: "unchanged"; stamp: string }
-  | { status: "queue"; stamp: string; tracks: QueueTrack[]; truncated: boolean; source?: QueueSource };
+  | { status: "queue"; stamp: string; tracks: QueueTrack[]; truncated: boolean; source?: QueueSource; daily?: QueueDaily };
+
+/** NetEase makes the day's list at 6:00 (its page: 每天6:00更新): until then it is the day before's. */
+const DAILY_HOUR = 6;
+/** The day whose daily list a time belongs to, by this PC's clock ("2026-12-25"). */
+export function dailyDate(time: string | number | undefined): string | undefined {
+  const at = new Date(time ?? NaN);
+  at.setHours(at.getHours() - DAILY_HOUR);
+  if (Number.isNaN(at.getTime())) return undefined;
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
+}
+/**
+ * What the column of NetEase's queue is called where no playlist of the user's names it: the playlist
+ * it came from, or a daily list by its day (the owner, 2026-12-25: 每日推荐-MMDD), or without one when
+ * NetEase saved none; 播放队列 for a queue from anywhere else.
+ */
+export function queueName({ source, daily }: { source?: QueueSource; daily?: QueueDaily }) {
+  if (source?.name) return source.name;
+  if (!daily) return "播放队列";
+  const date = dailyDate(daily.day);
+  return date ? `每日推荐-${date.slice(5, 7)}${date.slice(8)}` : daily.history ? "历史日推" : "每日推荐";
+}
 
 /**
  * One of the playlists the user created in NetEase (the liked-songs list included), as its
@@ -60,7 +92,7 @@ export function queueCover(url?: string, size = 1024): string | undefined {
 }
 
 /** A queue song's box and its single track share this ID. */
-export const queueTrackKey = (track?: QueueTrack) => (track ? `netease-track:${track.id}` : "");
+export const queueTrackKey = (track?: Pick<QueueTrack, "id">) => (track ? `netease-track:${track.id}` : "");
 
 /**
  * A NetEase picture whatever image server it is addressed on. NetEase gives one picture on p1, p2…
@@ -145,10 +177,10 @@ export interface QueueLane {
  * The columns: the user's playlists that have songs, in NetEase's own order. The playlist
  * the play queue was started from shows the queue itself (its order, and what NetEase
  * dropped or added), so the playing song has exactly one case; a queue from anywhere else
- * (an album, a search, a collected playlist) is a column of its own in front.
+ * (a daily list, an album, a search, a collected playlist) is a column of its own in front.
  */
 export function queueLanes(
-  queue: { tracks: readonly QueueTrack[]; truncated: boolean; source?: QueueSource },
+  queue: { tracks: readonly QueueTrack[]; truncated: boolean; source?: QueueSource; daily?: QueueDaily },
   playlists: readonly NeteasePlaylist[] = [],
 ): QueueLane[] {
   const lanes: QueueLane[] = [];
@@ -164,7 +196,7 @@ export function queueLanes(
   }
   if (!placed && queue.tracks.length)
     lanes.unshift({
-      id: QUEUE_LANE, name: queue.source?.name || "播放队列", sourceName: queue.source?.name ?? "", live: true, liked: false,
+      id: QUEUE_LANE, name: queueName(queue), sourceName: queue.source?.name ?? "", live: true, liked: false,
       tracks: queue.tracks, truncated: queue.truncated,
     });
   return lanes;
@@ -186,6 +218,8 @@ export const laneTrackKey = (lane: Pick<QueueLane, "id" | "live">, track?: Queue
  * moves to another playlist and the same songs take the other keys. Other keys are their own.
  */
 export const caseSong = (key: string) => key.replace(/^netease-(?:track|list:[^:]*):/, "netease-song:");
+/** Whether a case is one of NetEase's queue shelf (its queue, or a playlist column), not a lone live card. */
+export const isQueueCase = (key = "") => /^netease-(?:track|list):/.test(key);
 
 /** The shelf for playlist columns: one column per lane, one case per song in it. */
 export function laneLibrary(lanes: readonly QueueLane[]): MusicLibrary {

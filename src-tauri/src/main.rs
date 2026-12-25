@@ -110,6 +110,12 @@ async fn netease_playlists(
     .map_err(|error| error.to_string())?
 }
 
+#[tauri::command]
+async fn netease_daily(date: String, track_id: Option<String>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || rhine_music::netease_music::connector::debug_port::daily(&date, track_id.as_deref()))
+        .await.map_err(|error| error.to_string())?
+}
+
 /// NetEase's local DevTools port; polled while its queue is shown.
 #[tauri::command]
 async fn netease_debug_state() -> Result<rhine_music::netease_music::connector::debug_port::DebugState, String> {
@@ -577,6 +583,7 @@ fn main() {
             netease_queue,
             netease_playlists,
             netease_debug_state,
+            netease_daily,
             netease_debug_set_mode,
             netease_debug_play,
             netease_debug_play_playlist,

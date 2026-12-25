@@ -2,13 +2,14 @@
 //! rewrites the file whenever the queue changes. Only after the user switches this on, read
 //! that file and return display fields: song id, title, artists, album (name and id),
 //! duration and the album's public cover address. Only when the user has also switched on
-//! playlist columns (`with_source`), and every item was queued from the same playlist, that
-//! playlist's id and name are returned too, so that its column can be marked as the queue;
-//! they come from each item's `scene`, `href` and `fromInfo.sourceData`. Without that switch
-//! those fields are not looked at.
+//! playlist columns (`with_source`), and every item was queued from the same place, that place
+//! is returned too, so that its column can be marked and named: a playlist's id and name, or
+//! that the queue is one of NetEase's daily recommendation lists, with the time NetEase saved
+//! with it (which names its day). They come from each item's `scene`, `href` and
+//! `fromInfo.sourceData`. Without that switch those fields are not looked at.
 //! Nothing is written or cached to disk; account data, cookies, play history, the paths of
-//! local songs and the rest of the source record (its cover, its play count) are never
-//! read or returned.
+//! local songs and the rest of the source record (its cover, its play count, the account a
+//! daily list belongs to) are never read or returned.
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -45,6 +46,19 @@ pub struct QueueSource {
     pub name: String,
 }
 
+/// The daily recommendation list (每日推荐) a queue was started from.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueDaily {
+    /// A past day's list, from NetEase's page of those (历史日推).
+    pub history: bool,
+    /// The time NetEase saved with the list, in UTC: when it was started, or noon of the past
+    /// day Rhine asked for (daily.js). NetEase saves none for a list started by a double click
+    /// on one of its songs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub day: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum QueueReply {
@@ -59,6 +73,9 @@ pub enum QueueReply {
         /// Present only when every item of the queue names the same source playlist.
         #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<QueueSource>,
+        /// Present only when every item of the queue comes from a daily recommendation list.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        daily: Option<QueueDaily>,
     },
 }
 
@@ -75,8 +92,8 @@ pub fn queue_path() -> Option<PathBuf> {
 }
 
 /// `known` is the stamp of the queue the caller already shows; an unchanged file is not
-/// read again. `with_source` asks for the playlist the queue came from as well (playlist
-/// columns are switched on); the stamp says which was asked, so switching it re-reads.
+/// read again. `with_source` asks for the playlist or daily list the queue came from as well
+/// (playlist columns are switched on); the stamp says which was asked, so switching it re-reads.
 pub fn read(known: Option<&str>, with_source: bool) -> Result<QueueReply, String> {
     match queue_path() {
         Some(path) => read_from(&path, known, with_source),
@@ -117,6 +134,7 @@ pub fn read_from(path: &Path, known: Option<&str>, with_source: bool) -> Result<
         tracks,
         truncated,
         source: if with_source { source(&value) } else { None },
+        daily: if with_source { daily(&value) } else { None },
     })
 }
 
@@ -156,6 +174,56 @@ fn item_source(item: &Value) -> Option<QueueSource> {
         id,
         name: text(data.get("name")),
     })
+}
+
+/// The daily recommendation list the whole queue came from, by the same rule as `source`: `None`
+/// when the queue is empty or any item came from elsewhere. The day is left out unless every item
+/// was saved with the same one.
+fn daily(value: &Value) -> Option<QueueDaily> {
+    let list = value.get("list").and_then(Value::as_array)?;
+    let mut found: Option<QueueDaily> = None;
+    for item in list {
+        let next = item_daily(item)?;
+        match &mut found {
+            None => found = Some(next),
+            Some(first) if first.history == next.history => {
+                if first.day != next.day {
+                    first.day = None;
+                }
+            }
+            Some(_) => return None,
+        }
+    }
+    found
+}
+
+/// NetEase's own `scene` says which of its pages a song was queued from: today's list (its page
+/// and its home card, or its desktop reminder) or a past day's. Of the source record only `day` is
+/// looked at: its `id` is the account's.
+fn item_daily(item: &Value) -> Option<QueueDaily> {
+    let history = match item.get("scene").and_then(Value::as_str)? {
+        "dailyRecommend" | "dailyPush" => false,
+        "historyRecommend" => true,
+        _ => return None,
+    };
+    let day = item
+        .get("fromInfo")
+        .and_then(|from| from.get("sourceData"))
+        .and_then(|data| data.get("day"))
+        .and_then(Value::as_str)
+        .filter(|day| saved_time(day))
+        .map(str::to_owned);
+    Some(QueueDaily { history, day })
+}
+
+/// A time as JavaScript's `toISOString` writes it ("2026-12-25T02:30:00.250Z"): digits where that
+/// has digits, and nothing else.
+fn saved_time(text: &str) -> bool {
+    const SHAPE: &[u8] = b"0000-00-00T00:00:00.000Z";
+    text.len() == SHAPE.len()
+        && text.bytes().zip(SHAPE).all(|(byte, &shape)| {
+            if shape == b'0' { byte.is_ascii_digit() } else { byte == shape }
+        })
 }
 
 /// Ids of songs and playlists that may be used as keys: plain decimal numbers.
@@ -438,5 +506,83 @@ mod tests {
         // A name is not required; the id identifies the playlist.
         let unnamed = change(&|v| { v["fromInfo"]["sourceData"].as_object_mut().unwrap().remove("name"); }).unwrap();
         assert_eq!((unnamed.id.as_str(), unnamed.name.as_str()), ("77", ""));
+    }
+
+    /// An item as NetEase saves it when the song was queued from a daily recommendation list
+    /// (`scene`: dailyRecommend, dailyPush or historyRecommend). The account id is made up.
+    fn recommended(order: f64, id: u64, scene: &str, day: Value) -> Value {
+        let mut value = item(order, id, "Song", json!({}));
+        value["scene"] = json!(scene);
+        value["href"] = json!(format!("/{scene}"));
+        value["text"] = json!("每日歌曲推荐");
+        value["fromInfo"] = json!({ "originalScene": scene, "originalResourceType": "dailyRecommend",
+            "computeSourceResourceType": "track", "sourceData": { "id": "900100200", "day": day }, "trialMode": 35 });
+        value
+    }
+    const STARTED: &str = "2026-12-25T02:30:00.250Z";
+
+    #[test]
+    fn a_daily_list_is_told_with_the_time_saved_with_it_and_never_the_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("playingList");
+        let value = json!({ "list": [recommended(0.0, 1, "dailyRecommend", json!(STARTED)), recommended(1.0, 2, "dailyRecommend", json!(STARTED))] });
+        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let reply = read_from(&path, None, true).unwrap();
+        let QueueReply::Queue { source: None, daily: Some(found), tracks, .. } = &reply else { panic!("{reply:?}") };
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(found, &QueueDaily { history: false, day: Some(STARTED.into()) });
+        let serialized = serde_json::to_value(&reply).unwrap();
+        assert_eq!(serialized["daily"], json!({ "history": false, "day": STARTED }));
+        let serialized = serialized.to_string();
+        for private in ["900100200", "sourceData", "fromInfo", "href", "trialMode", "source"] {
+            assert!(!serialized.contains(private), "{private}");
+        }
+        // Like a playlist's source, only with playlist columns.
+        let plain = read_from(&path, None, false).unwrap();
+        assert!(matches!(&plain, QueueReply::Queue { source: None, daily: None, .. }));
+        assert!(!serde_json::to_string(&plain).unwrap().contains("daily"));
+
+        // NetEase's desktop reminder starts today's list too; its page of past days another.
+        let from = |scene: &str, day: Value| daily(&json!({ "list": [recommended(0.0, 1, scene, day)] }));
+        assert_eq!(from("dailyPush", json!(STARTED)), Some(QueueDaily { history: false, day: Some(STARTED.into()) }));
+        let noon = "2026-12-20T04:00:00.000Z";
+        assert_eq!(from("historyRecommend", json!(noon)), Some(QueueDaily { history: true, day: Some(noon.into()) }));
+    }
+
+    #[test]
+    fn a_daily_list_without_one_saved_time_has_no_day_and_a_mixed_queue_is_none() {
+        let list = |items: &[Value]| daily(&json!({ "list": items }));
+        let undated = Some(QueueDaily { history: false, day: None });
+        // Started by a double click on a song: NetEase saves no time. Or not one this reads.
+        let mut bare = recommended(0.0, 1, "dailyRecommend", json!(null));
+        bare["fromInfo"]["sourceData"].as_object_mut().unwrap().remove("day");
+        assert_eq!(list(&[bare.clone()]), undated);
+        bare["fromInfo"].as_object_mut().unwrap().remove("sourceData");
+        assert_eq!(list(&[bare.clone()]), undated);
+        bare.as_object_mut().unwrap().remove("fromInfo");
+        assert_eq!(list(&[bare]), undated);
+        for other in [json!(1_798_165_800_250_u64), json!("2026-12-25"), json!("2026-12-25T02:30:00Z"), json!("2026-12-25T02:30:00.25xZ"),
+            json!("900100200"), json!(""), json!({ "id": "900100200" })] {
+            assert_eq!(list(&[recommended(0.0, 1, "dailyRecommend", other.clone())]), undated, "{other}");
+        }
+        // Two times: a daily list all the same, its day not known.
+        let dated = recommended(0.0, 1, "dailyRecommend", json!(STARTED));
+        let later = recommended(1.0, 2, "dailyRecommend", json!("2026-12-26T02:30:00.250Z"));
+        assert_eq!(list(&[dated.clone(), later.clone(), recommended(2.0, 3, "dailyRecommend", json!(STARTED))]), undated);
+        // Anything from elsewhere among them: no daily list, as with playlists.
+        for other in [
+            item(1.0, 2, "Added by hand", json!({})),
+            queued(1.0, 2, json!("77"), "Mix"),
+            recommended(1.0, 2, "historyRecommend", json!(STARTED)),
+            recommended(1.0, 2, "search", json!(STARTED)),
+        ] {
+            assert_eq!(list(&[dated.clone(), other.clone()]), None);
+            assert_eq!(list(&[other, dated.clone()]), None);
+        }
+        assert_eq!(list(&[]), None);
+        assert_eq!(daily(&json!({})), None);
+        // Nor does a playlist's queue become a daily list, or the other way round.
+        assert_eq!(list(&[queued(0.0, 1, json!("77"), "Mix")]), None);
+        assert_eq!(source(&json!({ "list": [dated] })), None);
     }
 }

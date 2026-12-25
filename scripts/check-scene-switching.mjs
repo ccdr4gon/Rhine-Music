@@ -89,9 +89,6 @@ test('play / pause and an external player\'s stop, by button or key, answer with
   assert.doesNotMatch(app, /stop-playback|data-action="stop"|case "stop":/);
   // The details page's controls work NetEase as it is (its play / pause too, with the gesture).
   assert.match(app, /if \(target\.dataset\.mediaAction === "toggle"\) toggleExternal\(\);\s*else if \(target\.dataset\.mediaAction === "stop"\) stopPlayback\(\);\s*else void controlExternal\(target\.dataset\.mediaAction as MediaAction\);/);
-  // NetEase's own previous / next: the shelf follows its next change of song, once it was sent (not before).
-  assert.match(app, /const sent = await pending;\s*if \(sent && \(action === "previous" \|\| action === "next"\)\) netease\.followNextAt = performance\.now\(\);/);
-  assert.match(session, /if \(this\.queueJump \|\| now - this\.followNextAt < QUEUE_JUMP_TIMEOUT_MS\) this\.queueFollowPaused = false;\s*this\.followNextAt = -Infinity;/);
   const remote = body(app, 'function toggleExternal() {', '\nfunction ');
   assert.match(remote, /if \(!externalMedia\?\.can\("toggle"\)\) return;\s*void controlExternal\("toggle"\);\s*scene\?\.playGesture\(\);/);
   // Space is pause / resume (held down, once), unless the user gave it another key (设置 → 快捷键).
@@ -166,10 +163,10 @@ test('the play mode: browsing never switches the song; ▶ and P play the select
   // The playing song itself only when NetEase has no play / pause of its own (not merely busy) and
   // is not playing it: the port's action can start a song, never pause one.
   assert.match(app, /function playsCurrent\(\) \{\s*if \(externalMedia\?\.offers\("toggle"\) \|\| mediaPlayback\(\) === "playing"\) return undefined;\s*return netease\.queueSongToPlay\(true, playingRecord\(\)\);\s*\}/);
-  const asked = method('async playQueueSong(');
-  // (With its playlist it is: NetEase's queue becomes the playlist, which is waited for, answered.)
-  assert.match(asked, /if \(key !== this\.queuePlaying \|\| playlist\) \{\s*if \(this\.queueJump\) this\.queueJumpsSuperseded\.set/, 'a request for the playing song is not a switch to wait for');
-  assert.match(asked, /\.\.\.\(key === this\.queuePlaying \? \{ answered: true \} : \{\}\),/);
+  const asked = method('private expect(');
+  // (With its playlist, or its day's list, it is: NetEase's queue becomes that list, which is waited for, answered.)
+  assert.match(asked, /if \(jump\.key !== this\.queuePlaying \|\| list\) \{\s*if \(this\.queueJump\) this\.queueJumpsSuperseded\.set/, 'a request for the playing song is not a switch to wait for');
+  assert.match(asked, /\.\.\.\(jump\.key === this\.queuePlaying \? \{ answered: true \} : \{\}\),/);
   // What may be asked (songRequest): a song of NetEase's queue as it is, or since 2026-10-10 a song of
   // another playlist column with its playlist (check-external-media.mjs runs both).
   const request = method('songRequest(');
@@ -187,11 +184,12 @@ test('the play mode: browsing never switches the song; ▶ and P play the select
   const play = method('async playQueueSong(');
   // The same queue action as before; for another playlist's song NetEase's own 播放全部 of it
   // (playPlaylist: the owner, 2026-10-10), and nothing else.
-  assert.match(play, /if \(playlist\) await this\.ports\.debug\.playPlaylist\(playlist\.id, song\.id, playlist\.name\);\s*else await this\.ports\.debug\.play\(song\.id\);/);
+  assert.match(play, /await this\.request\(key, \(\) => playlist\s*\? this\.ports\.debug\.playPlaylist\(playlist\.id, song\.id, playlist\.name\) : this\.ports\.debug\.play\(song\.id\)\);/);
   assert.equal((play.match(/this\.ports\.debug\./g) || []).length, 2);
   assert.match(play, /timeout: playlist \? PLAYLIST_JUMP_TIMEOUT_MS : QUEUE_JUMP_TIMEOUT_MS/);
   assert.match(session, /const NATIVE_PORTS: NeteasePorts = \{ queue: nativeQueuePort, playlists: nativePlaylistPort, debug: nativeDebugPort \};/);
-  assert.match(play, /this\.host\.confirmSoon\(\);/);
+  assert.match(play, /this\.expect\(\{ key, song: song\.id, from, /);
+  assert.match(asked, /this\.host\.confirmSoon\(\);/);
   assert.match(app, /new NeteaseSession\(\{[\s\S]*?\n\s*confirmSoon,\s*refresh: refreshExternal,/, 'the app\'s quick reads and poll');
   // ▶ and P (the owner, 2026-10-07/08): what they do for a case (selectionPlay) and doing it
   // (playSelection). NetEase: its songs through the port (another playlist's with that playlist since
@@ -238,16 +236,10 @@ test('the play mode: browsing never switches the song; ▶ and P play the select
   assert.match(button, /title: loaded \? `\$\{label\}：\$\{loaded\.title\}` : "没有正在播放的歌"/);
   // P, L, ● and the key hints follow a selection still pending (a detail switch), which they already act on.
   assert.match(app, /presentation\.select\(\{ index: wrap\(index, records\.length\), navigation, route,[^\n]*\}, openAfter\);\s*\/\/[^\n]*\n\s*syncPlayButton\(\);/);
-  // NetEase changing song by itself leaves a user browsing elsewhere where they are; the shelf
-  // goes with it only while the selection was on the playing song.
+  // A song change navigates the underlying scene even when a panel is open.
   const follow = method('followQueue() {');
-  assert.doesNotMatch(follow, /queueFollowPaused = false;[\s\S]*\} else if|if \(!queueBrowsing\(\)\)/);
-  assert.match(follow, /if \(index === cursor\) \{\s*this\.queueFollowPaused = false;\s*return;\s*\}\s*if \(this\.queueFollowPaused\) return;/);
-  // Following moves the selection the way it always did, and only while the shelf may move.
   assert.match(follow, /if \(!key \|\| !this\.host\.canFollow\(\)\) return;/);
-  assert.match(app, /canFollow: \(\) => ready && !boot\?\.active && !panel && !libraryRebuilding,\s*follow: \(index, from\) => select\(index, rowNavigation\(from, index\)\),/);
-  // ... except when NetEase answers the user's own play request with another song (a skipped one).
-  assert.match(follow, /\} else if \(!unanswered && !this\.queueJumpsSuperseded\.delete\(key\)\) \{[^}]*if \(this\.queueJump \|\| now - this\.followNextAt < QUEUE_JUMP_TIMEOUT_MS\) this\.queueFollowPaused = false;/);
+  assert.match(app, /canFollow: \(\) => ready && !boot\?\.active && !libraryRebuilding,\s*follow: selectPlayingSong,/);
   // ... but not while NetEase still plays the song it played when asked: the case changed with the
   // queue (a 播放全部 replaced it), not because NetEase answered (2026-10-12).
   // A reading the port did not give (late: NetEase busy, or an error) cannot tell NetEase answered either.
@@ -535,7 +527,9 @@ test('the focus is never left on the page: reduced motion, a panel closing, a sc
   // the page: the details for a few frames at most (the loop does not rest meanwhile), the shelf once.
   assert.match(app, /pendingDetailFocus = \(!document\.activeElement \|\| document\.activeElement === document\.body\) && \+\+detailFocusTries < 6;/);
   // (A single card's new song rebuilds the shelf: focus outside the scenes, the header's, stays: 2026-10-24.)
-  assert.match(body(app, '  showMenu: () => {', '\n  hideMenu:'), /pendingDetailFocus = !detailKeepFocus;\s*detailKeepFocus = false;\s*detailFocusTries = 0;/);
+  // (Nor under an open panel, which keeps it: NetEase changing song below 每日推荐 took it, 2026-12-25.)
+  assert.match(body(app, '  showMenu: () => {', '\n  hideMenu:'), /pendingDetailFocus = !detailKeepFocus && !panel;\s*detailKeepFocus = false;\s*detailFocusTries = 0;/);
+  assert.match(body(app, '  showMenu: () => {', '\n  hideMenu:'), /pendingSongFocus = !panel;/);
   assert.match(body(app, 'function showBrowseSurface(focus = true) {', '\n}'), /if \(!panel && !sourceMenuOpen && focus\) \$\("\[data-action=open\]"\)\.focus\(\{ preventScroll: true \}\);\s*(\/\/[^\n]*\n\s*)?if \(!panel && focus && document\.activeElement === document\.body\) requestAnimationFrame\(\(\) => \{\s*if \(document\.activeElement === document\.body\) focusScene\(\);\s*\}\);/);
   assert.match(app, /const inScene = !!focused\?\.closest\("#three-scene, #music-browse, #music-detail, #music-song"\);\s*const sceneFocus = !focused \|\| focused === document\.body \|\| inScene \|\| !!focused\.closest\("#music-empty"\);/);
   assert.match(app, /\} else showBrowseSurface\(sceneFocus\);/);
@@ -639,7 +633,7 @@ test('the details (2026-10-05 design): the page stays while its document swaps; 
   // row says where the song now stands, of how many; only the row is written again, a focused ‹ › kept.
   assert.equal((app.match(/writeSongDetailHead\(\);/g) || []).length, 3, 'local, NetEase and in-place refresh');
   assert.doesNotMatch(app, /\$\("#detail-head"\)\.innerHTML = detailHead\(/);
-  assert.match(body(app, 'async function applyLibrary(', '\n}\n'), /menu === "song" \? renderSongs\(\) : renderDetail\(\);\s*(\/\/[^\n]*\n\s*)*else if \(mode === "detail" && menu === "detail"\) refreshDetailHead\(\);/);
+  assert.match(body(app, 'async function applyLibrary(', '\n}\n'), /menu === "song" \? renderSongs\(\) : renderDetail\(\);\s*(\/\/[^\n]*\n\s*)*else if \(mode === "detail" && !goesOn && menu === "detail"\) refreshDetailHead\(\);/);
   const head = body(app, 'function refreshDetailHead() {', '\n}\n');
   assert.match(body(app, 'function writeDetailHead(', '\n}'), /if \(detailHeadShown === markup\) return;/);
   assert.match(body(app, '  mode: (next) => {', '\n  prepareMenu:'), /detailStay = false;\s*detailMediaFocus = undefined;\s*detailKeepFocus = false;/, 'also with Esc during the swap');
@@ -696,7 +690,7 @@ test('the details (2026-10-05 design): the page stays while its document swaps; 
   const refresh = body(app, 'async function applyLibrary() {', '\nfunction ');
   assert.match(refresh, /const previousDetail = detailKey\(\);/);
   // (Not for a lone live card whose picture alone changed: its details do not show it.)
-  assert.match(refresh, /if \(mode === "detail" && \(\(previousDetail !== detailKey\(\) && !coverOnly\) \|\| \(menu === "song" && shapeChanged\)\)\)\s*menu === "song" \? renderSongs\(\) : renderDetail\(\);/);
+  assert.match(refresh, /if \(mode === "detail" && !goesOn && \(\(previousDetail !== detailKey\(\) && !coverOnly\) \|\| \(menu === "song" && shapeChanged\)\)\)\s*menu === "song" \? renderSongs\(\) : renderDetail\(\);/);
   assert.doesNotMatch(app, /RELEASE \/ 发行年份|ARTIST \/ 歌手/);
   // A search result's song: outlined with a 搜索结果 tag for 1100 ms, no accent pulse, no autoplay.
   assert.match(focus, /tag\.textContent = "搜索结果";/);
@@ -726,7 +720,8 @@ test('the shelf (2026-10-05 design): tag, facts, a play ring with its note, the 
   // Beside it: the playing song's number as a button back to it (any column, 2026-10-07), or
   // 正在切换… (a status) while NetEase has not answered; no 只供浏览 (no descriptive text).
   const note = body(app, 'function syncPlayNote() {', '\nfunction ');
-  assert.match(note, /if \(playerCurrent && netease\.isPending\(key\)\) status = "正在切换…";\s*else \{\s*playing = playingRecord\(\);\s*if \(playing >= 0 && playing !== cursor\)/);
+  // (Also for a song of 每日推荐 whose list is not on the shelf yet, so that no case can say it: 2026-12-25.)
+  assert.match(note, /if \(playerCurrent && \(netease\.isPending\(key\) \|\| netease\.pendingOffShelf\)\) status = "正在切换…";\s*else \{\s*playing = playingRecord\(\);\s*if \(playing >= 0 && playing !== cursor\)/);
   assert.match(note, /document\.querySelectorAll<HTMLButtonElement>\("#shelf-play-note, #song-go-playing"\)/);
   // Every scene has 回到当前 beside the wordmark (the owner, 2026-10-17: "add 回到当前 button to top left",
   // "add this button to every scene, but show it only when a different song is selected"; it replaced the
@@ -986,10 +981,12 @@ test('the song rows\' ▶, P, and ● 012 / L back to the playing song (2026-10-
   // Where it goes is the L hint's rule too (backTarget; a source with one card has none, see the shelf's test).
   assert.match(back, /const target = backTarget\(\), cursor = navigationSelection\(\);\s*if \(target < 0\) return;/);
   assert.match(body(app, 'function backTarget() {', '\n}'), /if \(playerCurrent && !netease\.shownQueue\(\)\) return -1;/, 'a source with one card has none');
-  assert.match(back, /netease\.queueFollowPaused = false;\s*wheelNavigation\.reset\(\);/);
-  assert.match(back, /if \(from === to\) \{\s*select\(target, rowNavigation\(cursor, target\)\);\s*return;\s*\}/);
-  assert.match(back, /select\(target, \{ axis: "lane", direction: forward <= columns \/ 2 \? forward : forward - columns \}\);/);
-  assert.doesNotMatch(back, /playGesture|ripple|player\?\.|playQueueSong|controlExternal/);
+  assert.match(back, /netease\.queueFollowPaused = false;\s*selectPlayingSong\(target, cursor\);/);
+  const move = body(app, 'function selectPlayingSong(', '\n}');
+  assert.match(move, /wheelNavigation\.reset\(\);/);
+  assert.match(move, /if \(from === to\) \{\s*select\(target, rowNavigation\(cursor, target\)\);\s*return;\s*\}/);
+  assert.match(move, /select\(target, \{ axis: "lane", direction: forward <= columns \/ 2 \? forward : forward - columns \}\);/);
+  assert.doesNotMatch(back + move, /playGesture|ripple|player\?\.|playQueueSong|controlExternal/);
   assert.match(app, /case "go-playing":\s*goToPlaying\(\);\s*break;/);
   assert.match(songSceneMarkup(), /<span class="song-tally-row"><button id="song-go-playing" class="song-go-playing" data-action="go-playing" aria-label="回到正在播放的歌" hidden>/);
   // The play gesture answers ▶ too: at once on the lifted case, or once the selection has arrived

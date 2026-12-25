@@ -93,6 +93,8 @@ export function queueSongModel(
     time(seconds: number): string;
     /** The playlist column this list is, when the shelf's columns are playlists. */
     lane?: { name: string; live: boolean };
+    /** What NetEase's queue is called while it is the one column (播放队列, or its daily list's day). */
+    name?: string;
     /** That column's place among the columns (from 1), and how many there are. */
     column?: { number: number; total: number };
   },
@@ -121,7 +123,7 @@ export function queueSongModel(
   });
   const selected = options.selected;
   // A playlist column names itself; NetEase's own queue, the one column, is the QUEUE.
-  const name = lane?.name ?? "播放队列", column = lane ? options.column : undefined;
+  const name = lane?.name ?? options.name ?? "播放队列", column = lane ? options.column : undefined;
   return {
     kind: "queue",
     id: `queue:${options.stamp}:${lane && !lane.live ? "browse" : "live"}:${total}:${digest(boxes)}`,

@@ -779,6 +779,8 @@ export class ArchiveScene {
     this.shoulder = { value: location.row, velocity: 0 };
     this.laneFocus = { value: location.lane, velocity: 0 };
     this.columnCamera = { value: (location.lane - 2) * COLUMN_SPACING, velocity: 0 };
+    // The lifted case's number too: it kept the first song's (NO.001) from the start until the selection moved.
+    this.drawLabel(index);
     await this.covers.select(records[index]);
   }
 
@@ -791,16 +793,22 @@ export class ArchiveScene {
    * The selection stands on `index`, at the place of its song nearest to where it stood. When a
    * column before it came or went, the view moves with the selected column by whole columns, as
    * rebaseCoordinates moves it, so that column keeps its place on screen.
+   * `leaving`: the selection's song has no case any more (NetEase started a list without it). The
+   * lifted case stands at `index`, a case beside the next selection, with the print and label of the
+   * song it still shows, and the select that must follow at once sends it back there.
    */
-  relayout(index: number) {
+  relayout(index: number, leaving = false) {
     if (!musicLibrary || !this.loaded || !records[index]) return;
     this.pacing.invalidate();
     const location = fileLocation(index);
     this.selectedSlot = location.slot;
-    // The label prints the case's number on the shelf, which may have changed with it.
-    this.drawLabel(index);
-    // The lifted print is painted again only for a picture of its own.
-    if (this.covers && !this.covers.shows(records[index])) void this.covers.select(records[index]);
+    this.covers?.retain(records);
+    if (!leaving) {
+      // The label prints the case's number on the shelf, which may have changed with it.
+      this.drawLabel(index);
+      // The lifted print is painted again only for a picture of its own.
+      if (this.covers && !this.covers.shows(records[index])) void this.covers.select(records[index]);
+    }
     if (!this.looping) {
       this.selectedCell = { lane: location.lane, row: location.row };
       return;

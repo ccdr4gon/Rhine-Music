@@ -6,14 +6,17 @@
 //! (play-session id, first-load flag, launch-restore record) and the queue entries' song
 //! ids, and the playback position from its progress slider; and, for the song it plays, the
 //! lyrics it has loaded (each line's time and text, their translation, and its word-timed
-//! lyrics when it has them; the owner, 2026-10-17). They dispatch only the five actions
+//! lyrics when it has them; the owner, 2026-10-17). The playback controls dispatch the actions
 //! NetEase's own interface dispatches: play a queue entry (its queue panel), seek in the
 //! current song (its progress slider), play one of the user's playlists from one of its songs
 //! (its 播放全部, which replaces the queue with the playlist; the owner, 2026-10-10), and load
 //! the lyrics of the song it plays (what its playing page does when it opens, from its cache
 //! or its server; the owner, 2026-10-17), and switch between the four ordinary playback modes
-//! (the owner, 2026-11-15). Cookies, storage and account state are never read,
-//! and nothing is stored in the page.
+//! (the owner, 2026-11-15). On request, daily.js opens NetEase's recommendation pages,
+//! checks history availability and reads their dates and song display fields. Selecting a
+//! song uses the page's play-all action, which replaces the queue with that day's list; the
+//! list's time goes with it, as from the page itself, and names its day in the saved queue
+//! (data/queue.rs). No credentials are read.
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -33,6 +36,8 @@ const STATE_BUDGET: Duration = Duration::from_millis(1500);
 const PLAY_BUDGET: Duration = Duration::from_secs(5);
 /// Read once for a song (and a few times while NetEase loads them).
 const LYRICS_BUDGET: Duration = Duration::from_secs(3);
+/// NetEase may open its recommendation page first, and loads the list from its server.
+const DAILY_BUDGET: Duration = Duration::from_secs(15);
 
 const ERR_PORT: &str = "未检测到网易云调试端口（9233），请以调试端口启动网易云";
 /// The port is open but NetEase did not answer in time (busy, e.g. loading a playlist): not a
@@ -459,6 +464,38 @@ fn lyrics_at(port: u16, track_id: &str, load: bool) -> Result<DebugLyrics, Strin
     }
 }
 
+/// Read a day offered by NetEase, or play one song from that day's own list.
+pub fn daily(date: &str, track_id: Option<&str>) -> Result<Value, String> {
+    daily_at(PORT, date, track_id, DAILY_BUDGET)
+}
+
+fn daily_at(port: u16, date: &str, track_id: Option<&str>, budget: Duration) -> Result<Value, String> {
+    let day = date.as_bytes();
+    let valid_date = day.len() == 10 && day.iter().enumerate().all(|(i, b)| {
+        if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() }
+    });
+    if !matches!(date, "today" | "history") && !valid_date { return Err("无效的日推日期".into()); }
+    if track_id.is_some_and(|id| script_id(id).is_none()) { return Err(ERR_ID.into()); }
+    let body = include_str!("daily.js");
+    let expression = format!("(async () => {{ const date = {}; const trackId = {}; {FIND_STORE}\n{body}\n}})()",
+        json!(date), json!(track_id));
+    let reply = run(port, &expression, Instant::now() + budget).map_err(|failure| match failure {
+        // A list only read: nothing NetEase may still carry out.
+        Failure::NoReply { .. } if track_id.is_none() => ERR_NO_REPLY.into(),
+        failure => play_failure(failure),
+    })?;
+    match reply.get("error").and_then(Value::as_str) {
+        Some("store") => Err(ERR_STORE.into()),
+        Some("membership") => Err("当前网易云账号未开放历史日推。".into()),
+        Some("date") => Err("该日期已不在网易云提供的历史日推中，请重新打开每日推荐。".into()),
+        Some("changed") => Err("这首歌已不在该日期的推荐中，请刷新列表。".into()),
+        Some("fm") => Err("请先在网易云退出私人 FM，再播放日推。".into()),
+        Some(_) => Err("网易云未能加载每日推荐，请检查登录与网络后重试。".into()),
+        None if reply.get("tracks").is_some_and(Value::is_array) || reply.get("played") == Some(&Value::Bool(true)) => Ok(reply),
+        None => Err(ERR_PROTOCOL.into()),
+    }
+}
+
 fn valid_position(position: f64) -> bool {
     position.is_finite() && (0.0..=MAX_POSITION).contains(&position)
 }
@@ -874,15 +911,14 @@ pub fn restart() -> Result<(), String> {
 #[cfg(target_os = "windows")]
 mod windows_restart {
     use super::{exe_from_command, state, is_cloudmusic_path, PORT};
-    use std::os::windows::process::CommandExt;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::process::{Command, Stdio};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
     use windows::{
         core::{w, PCWSTR, PWSTR},
         Win32::{
-            Foundation::{CloseHandle, ERROR_SUCCESS},
+            Foundation::{CloseHandle, ERROR_SUCCESS, FILETIME},
             System::{
                 Diagnostics::ToolHelp::{
                     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -892,39 +928,54 @@ mod windows_restart {
                     RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
                 },
                 RemoteDesktop::ProcessIdToSessionId,
+                RestartManager::{
+                    RmEndSession, RmRegisterResources, RmShutdown, RmStartSession,
+                    CCH_RM_SESSION_KEY, RM_UNIQUE_PROCESS,
+                },
                 Threading::{
-                    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW,
+                    GetCurrentProcessId, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
                     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
                 },
             },
         },
     };
 
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const CLOSE_WAIT: Duration = Duration::from_secs(3);
+    const CLOSE_WAIT: Duration = Duration::from_secs(8);
     const PORT_WAIT: Duration = Duration::from_secs(25);
 
     pub fn restart() -> Result<(), String> {
         static RUNNING: Mutex<()> = Mutex::new(());
         let _guard = RUNNING.try_lock().map_err(|_| "网易云正在重新启动")?;
 
-        let running = processes();
-        let exe = running
-            .iter()
-            .find_map(|pid| image_path(*pid))
-            .or_else(registered_exe)
-            .map(PathBuf::from)
-            .filter(|path| path.is_file())
-            .ok_or("未找到网易云音乐的安装位置")?;
-        if !running.is_empty() {
-            request_close(&running)?;
-            if !wait_closed() {
-                return Err("网易云尚未退出，请处理其确认窗口后重试".into());
-            }
+        if state().is_ok_and(|state| state.available) {
+            return Ok(());
         }
-        let probe = std::net::TcpListener::bind(("127.0.0.1", PORT))
-            .map_err(|_| "9233 端口被占用，未启动新的网易云进程")?;
-        drop(probe);
+        // Check the port before interrupting playback, then again after the old process exits.
+        check_port()?;
+        let running = processes()?;
+        let exe = if running.is_empty() {
+            PathBuf::from(registered_exe().ok_or("未找到网易云音乐的安装位置")?)
+        } else {
+            // The renderer and GPU helpers also use cloudmusic.exe. Let the main process
+            // save its queue and shut down those helpers in its own order.
+            let roots: Vec<_> = running.iter()
+                .filter(|(_, parent)| !running.iter().any(|(pid, _)| pid == parent))
+                .collect();
+            let [main] = roots.as_slice() else {
+                return Err("检测到多个网易云进程同时启动，请先从托盘退出网易云再重试。".into());
+            };
+            let (path, process) = player_process(main.0).ok_or("无法确认网易云进程，请刷新来源后重试。")?;
+            let close = request_close(process);
+            if !wait_closed()? {
+                close?;
+                return Err("网易云仍在后台运行，请从托盘退出网易云后重试。".into());
+            }
+            check_port()?;
+            path
+        };
+        if !exe.is_file() {
+            return Err("未找到网易云音乐的安装位置".into());
+        }
         let mut command = Command::new(&exe);
         command
             .arg("--remote-debugging-address=127.0.0.1")
@@ -949,6 +1000,12 @@ mod windows_restart {
         Err("网易云已重新启动，但调试端口没有响应".into())
     }
 
+    fn check_port() -> Result<(), String> {
+        std::net::TcpListener::bind(("127.0.0.1", PORT))
+            .map(drop)
+            .map_err(|_| "本机 9233 端口不可用，请检查端口占用后重试。".into())
+    }
+
     fn session(pid: u32) -> Option<u32> {
         let mut session = 0;
         unsafe { ProcessIdToSessionId(pid, &mut session) }
@@ -958,12 +1015,12 @@ mod windows_restart {
 
     /// Ids of the `cloudmusic.exe` processes in this Windows session. Another signed-in
     /// user's NetEase is neither closed nor waited for.
-    fn processes() -> Vec<u32> {
+    fn processes() -> Result<Vec<(u32, u32)>, String> {
         let mut pids = Vec::new();
-        let own = session(unsafe { GetCurrentProcessId() });
+        let own = session(unsafe { GetCurrentProcessId() }).ok_or("无法确认当前 Windows 会话")?;
         unsafe {
             let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-                return pids;
+                return Err("无法检查网易云进程".into());
             };
             let mut entry = PROCESSENTRY32W {
                 dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
@@ -975,10 +1032,9 @@ mod windows_restart {
                     let length = name.iter().position(|c| *c == 0).unwrap_or(name.len());
                     if String::from_utf16_lossy(&name[..length])
                         .eq_ignore_ascii_case("cloudmusic.exe")
-                        && own.is_some()
-                        && session(entry.th32ProcessID) == own
+                        && session(entry.th32ProcessID) == Some(own)
                     {
-                        pids.push(entry.th32ProcessID);
+                        pids.push((entry.th32ProcessID, entry.th32ParentProcessID));
                     }
                     if Process32NextW(snapshot, &mut entry).is_err() {
                         break;
@@ -987,12 +1043,13 @@ mod windows_restart {
             }
             let _ = CloseHandle(snapshot);
         }
-        pids
+        Ok(pids)
     }
 
-    fn image_path(pid: u32) -> Option<String> {
+    fn player_process(pid: u32) -> Option<(PathBuf, RM_UNIQUE_PROCESS)> {
         let mut buffer = [0u16; 1024];
         let mut length = buffer.len() as u32;
+        let mut created = FILETIME::default();
         unsafe {
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
             let result = QueryFullProcessImageNameW(
@@ -1001,11 +1058,18 @@ mod windows_restart {
                 PWSTR(buffer.as_mut_ptr()),
                 &mut length,
             );
+            let times = GetProcessTimes(
+                process, &mut created, &mut FILETIME::default(),
+                &mut FILETIME::default(), &mut FILETIME::default(),
+            );
             let _ = CloseHandle(process);
             result.ok()?;
+            times.ok()?;
         }
         let path = String::from_utf16(buffer.get(..length as usize)?).ok()?;
-        is_cloudmusic_path(&path).then_some(path)
+        is_cloudmusic_path(&path).then(|| (PathBuf::from(path), RM_UNIQUE_PROCESS {
+            dwProcessId: pid, ProcessStartTime: created,
+        }))
     }
 
     /// The executable NetEase's installer registered for the `orpheus:` protocol.
@@ -1031,38 +1095,38 @@ mod windows_restart {
         exe_from_command(&String::from_utf16(&units[..length]).ok()?)
     }
 
-    /// Request a normal close. The caller waits for exit before relaunching.
-    fn request_close(pids: &[u32]) -> Result<(), String> {
-        if pids.is_empty() {
-            return Ok(());
+    /// A window close can mean "minimize to tray". Ask Windows for an orderly exit
+    /// of this exact instance (PID and start time), without the force flag.
+    fn request_close(process: RM_UNIQUE_PROCESS) -> Result<(), String> {
+        let mut handle = 0;
+        let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+        unsafe {
+            let start = RmStartSession(&mut handle, None, PWSTR(key.as_mut_ptr()));
+            if start != ERROR_SUCCESS {
+                return Err(format!("无法启动 Windows 重启管理器（{}）", start.0));
+            }
+            let registered = RmRegisterResources(handle, None, Some(&[process]), None);
+            let result = if registered == ERROR_SUCCESS {
+                RmShutdown(handle, 0, None)
+            } else {
+                registered
+            };
+            let _ = RmEndSession(handle);
+            if result != ERROR_SUCCESS {
+                return Err(format!("网易云未能正常退出（Windows 错误 {}），请从托盘退出后重试。", result.0));
+            }
         }
-        let tool = std::env::var_os("SystemRoot")
-            .map(|root| Path::new(&root).join("System32").join("taskkill.exe"))
-            .filter(|path| path.is_absolute() && path.is_file())
-            .ok_or("未找到 Windows 的 taskkill.exe")?;
-        let mut command = Command::new(tool);
-        for pid in pids {
-            command.arg("/PID").arg(pid.to_string());
-        }
-        command.arg("/T");
-        command
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|_| ())
-            .map_err(|error| format!("无法关闭网易云：{error}"))
+        Ok(())
     }
 
-    fn wait_closed() -> bool {
+    fn wait_closed() -> Result<bool, String> {
         let deadline = Instant::now() + CLOSE_WAIT;
         loop {
-            if processes().is_empty() {
-                return true;
+            if processes()?.is_empty() {
+                return Ok(true);
             }
             if Instant::now() >= deadline {
-                return false;
+                return Ok(false);
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -1586,6 +1650,12 @@ mod tests {
         assert_eq!(play_failure(Failure::NoReply { sent: true }), ERR_UNANSWERED);
         assert_eq!(play_failure(Failure::NoReply { sent: false }), ERR_NO_REPLY);
         assert_eq!(play_failure(Failure::Unavailable), ERR_PORT);
+        // So is a song of a daily list; a day's list only read is a reading that came too late.
+        let budget = Duration::from_millis(400);
+        let (port, _) = fake_devtools_with(targets(), Duration::from_millis(900), late);
+        assert_eq!(daily_at(port, "today", Some("42"), budget).unwrap_err(), ERR_UNANSWERED);
+        let (port, _) = fake_devtools_with(targets(), Duration::from_millis(900), late);
+        assert_eq!(daily_at(port, "today", None, budget).unwrap_err(), ERR_NO_REPLY);
         // A /json/list that is taken but never answered is no reply either.
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1611,6 +1681,34 @@ mod tests {
         let script = lyrics_script("1", false);
         assert!(script.contains("Array.from(clean(line.lyric.slice(0, 600))).slice(0, 300).join('')"));
         assert!(script.contains("value.length <= limit ? clean(value) : ''"));
+    }
+
+    #[test]
+    fn a_daily_song_is_asked_for_by_its_day_and_number_and_refusals_are_told_apart() {
+        // Every song and day here is made up.
+        let budget = Duration::from_secs(3);
+        let answer = |value: Value| fake_devtools(targets(), value);
+        let list = json!({ "date": "2026-12-20", "dates": ["2026-12-20"], "tracks": [{ "id": "42", "title": "One", "artist": "A" }], "historyAvailable": true });
+        let (port, scripts) = answer(list.clone());
+        assert_eq!(daily_at(port, "2026-12-20", None, budget).unwrap(), list);
+        assert!(scripts.lock().unwrap()[0].contains(r#"const date = "2026-12-20"; const trackId = null;"#));
+        let (port, scripts) = answer(json!({ "played": true }));
+        daily_at(port, "today", Some("42"), budget).unwrap();
+        assert!(scripts.lock().unwrap()[0].contains(r#"const date = "today"; const trackId = "42";"#));
+        for (error, message) in [("store", ERR_STORE), ("changed", "这首歌已不在该日期的推荐中，请刷新列表。"),
+            ("fm", "请先在网易云退出私人 FM，再播放日推。"), ("load", "网易云未能加载每日推荐，请检查登录与网络后重试。")] {
+            let (port, _) = answer(json!({ "error": error }));
+            assert_eq!(daily_at(port, "today", Some("42"), budget).unwrap_err(), message);
+        }
+        let (port, _) = answer(json!("sent"));
+        assert_eq!(daily_at(port, "today", Some("42"), budget).unwrap_err(), ERR_PROTOCOL);
+        // Nothing that is not a day or a song's number is sent.
+        let (port, scripts) = answer(json!({ "played": true }));
+        for (date, track) in [("yesterday", Some("42")), ("2026-12-2", None), ("2026-12-20\"", None), ("today", Some("4x")), ("today", Some(""))] {
+            daily_at(port, date, track, budget).unwrap_err();
+        }
+        assert!(scripts.lock().unwrap().is_empty());
+        assert_eq!(daily_at(closed_port(), "today", Some("42"), budget).unwrap_err(), ERR_PORT);
     }
 
     #[test]

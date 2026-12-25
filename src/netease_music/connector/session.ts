@@ -1,8 +1,8 @@
 import { playbackMode, type PlaybackMode } from "../../playback-mode";
 import type { ExternalMediaConnection, ExternalMediaSource } from "../../external_player/external-media";
 import {
-  laneGenre, laneLibrary, laneTrackKey, playingQueueTrack, queueLanes, queueLibrary, queueTrackKey,
-  type DebugState, type NeteasePlaylist, type QueueLane, type QueueSource, type QueueTrack,
+  dailyDate, laneGenre, laneLibrary, laneTrackKey, playingQueueTrack, queueLanes, queueLibrary, queueName, queueTrackKey,
+  type DebugState, type NeteasePlaylist, type QueueDaily, type QueueLane, type QueueSource, type QueueTrack,
 } from "../data/queue";
 import { NeteaseLyrics } from "./lyrics";
 import {
@@ -36,7 +36,7 @@ export interface NeteaseSessionHost {
   /** The selected case, and the case the selection is moving to (during a glide). */
   selected(): number;
   navigationSelection(): number;
-  /** Whether the selection may follow NetEase now: the shelf is ready, not rebuilding, no intro or panel. */
+  /** Whether the scene is ready to move its selection. */
   canFollow(): boolean;
   /** Move the selection to `index`, the shorter way round its column from `from`. */
   follow(index: number, from: number): void;
@@ -68,6 +68,9 @@ const PLAYLIST_REFRESH_MS = 30_000;
 const QUEUE_JUMP_TIMEOUT_MS = 6000;
 // NetEase loads a playlist (from its server, or offline its local database) before it plays it.
 const PLAYLIST_JUMP_TIMEOUT_MS = 15_000;
+// How long NetEase's new queue is looked for after it went on by itself to a song the queue read last
+// does not have (it saves the queue 0.3 to 1 s after the song starts).
+const QUEUE_DUE_MS = 2500;
 // NetEase's ids as its pages take them: decimal, exact as JavaScript numbers.
 const scriptId = (id: string) => /^\d{1,16}$/.test(id) && Number.isSafeInteger(Number(id)) && Number(id) > 0;
 /**
@@ -89,6 +92,18 @@ export interface QueuePlay {
   song: QueueTrack;
   playlist?: { id: string; name: string };
   from?: string;
+}
+
+/**
+ * A list NetEase was asked to play from one of its songs, so that its queue becomes that list: one of
+ * the user's playlists (its id), or a day's recommendations with the song chosen. `stamp`: its queue
+ * as it was read then.
+ */
+interface ListAsked {
+  playlist?: string;
+  daily?: { history: boolean; date?: string; song: string };
+  stamp?: string;
+  at: number;
 }
 
 /** Why the port may not be used now (NeteaseSession.portBlock): each a reason the user can change. */
@@ -113,7 +128,7 @@ export const PORT_BLOCK_NOTICE: Record<PortBlock, string> = {
  * (2026-10-06) without changing what is read, sent or shown.
  */
 export class NeteaseSession {
-  externalQueue: { tracks: QueueTrack[]; truncated: boolean; source?: QueueSource } | undefined;
+  externalQueue: { tracks: QueueTrack[]; truncated: boolean; source?: QueueSource; daily?: QueueDaily } | undefined;
   queueStamp: string | undefined;
   queueStatus = "";
   // The user's NetEase playlists, read while playlist columns are enabled.
@@ -129,6 +144,7 @@ export class NeteaseSession {
   // The queue song the player reports, and whether the user browsed away from it. Following
   // resumes when NetEase changes song by itself or the user returns to the playing song.
   queuePlaying = "";
+  private lastKnownPlaying = "";
   queueFollowPaused = false;
   // NetEase's debugging port: the exact playing song, and the way to make it play another.
   debugState: DebugState = { available: false };
@@ -175,15 +191,18 @@ export class NeteaseSession {
   // playlist was asked from, how long NetEase may take, and the song NetEase played when asked),
   // and earlier requests the user moved on from before NetEase reported them (song -> time asked).
   // `song` is the song's own id; `answered` once NetEase plays it for a playlist's 播放全部 whose
-  // queue it has not saved yet (followQueue).
-  queueJump: { key: string; song: string; at: number; from?: string; timeout: number; fromTrack?: string; answered?: boolean } | undefined;
+  // queue it has not saved yet (followQueue). `daily`: a song of a daily list, asked for in the
+  // 每日推荐 panel and not from a case, so the selection goes to it wherever the user was (playDaily).
+  queueJump: { key: string; song: string; at: number; from?: string; timeout: number; fromTrack?: string; answered?: boolean; daily?: boolean } | undefined;
   private readonly queueJumpsSuperseded = new Map<string, number>();
-  // A playlist asked to play from one of its songs (its 播放全部), until NetEase's queue is read as
-  // coming from it: NetEase saves its new queue a moment after the song starts (2026-10-17, measured
-  // on the owner's NetEase: 0.3 to 1 s later), and only then does the playlist's column show it.
-  private playlistAsked: { id: string; at: number } | undefined;
-  // When the user's previous / next reached NetEase: its next change of song is followed.
-  followNextAt = -Infinity;
+  // A list asked to play from one of its songs (a playlist's 播放全部, a daily list), until NetEase's
+  // queue is read as coming from it: NetEase saves its new queue a moment after the song starts
+  // (2026-10-17, measured on the owner's NetEase: 0.3 to 1 s later), and only then does its column show it.
+  private listAsked: ListAsked | undefined;
+  // The song NetEase was last seen to play, and when it went on by itself to one its queue, as read,
+  // does not have: it started another list (in its own window), whose queue it is about to save.
+  private trackSeen: string | undefined;
+  private queueDueAt: number | undefined;
   // The newest place the user moved NetEase's timeline to and that has not been sent yet, with the
   // song it was moved in; and the song a drag or a held key began in (beginSeek).
   private pendingSeek: { position: number; trackId?: string } | undefined;
@@ -213,6 +232,35 @@ export class NeteaseSession {
    */
   get isCurrent() {
     return this.current();
+  }
+  async daily(date: string) {
+    if (!isNeteaseSource(this.host.media?.selected) || !this.ports.debug.daily) throw new Error("请先连接网易云音乐。");
+    return this.ports.debug.daily(date);
+  }
+  /**
+   * Play a song chosen in the 每日推荐 panel with its day's whole list, as NetEase's own page does: its
+   * queue becomes that list. Waited for as a playlist's 播放全部 is (request): read again soon until the
+   * new queue is there, the shelf kept through a queue file that is missing meanwhile, previous / next
+   * not refused, and a song NetEase does not play said to be so (2026-12-25: none of it was; the shelf
+   * sat still for a second or more, then was built anew). What NetEase or its port refuses is thrown,
+   * for the panel to say.
+   */
+  async playDaily(date: string, id: string) {
+    if (!isNeteaseSource(this.host.media?.selected) || !this.ports.debug.playDaily) throw new Error("请先连接网易云音乐。");
+    const history = date !== "today", day = history ? date : dailyDate(Date.now());
+    const key = queueTrackKey({ id }), asked = this.listAsked?.daily;
+    // Pressed again while NetEase has not answered.
+    if (this.queueJump?.key === key && asked?.date === day && asked?.history === history) return;
+    this.expect({ key, song: id, timeout: PLAYLIST_JUMP_TIMEOUT_MS, daily: true }, { daily: { history, date: day, song: id } });
+    const jump = this.queueJump;
+    const refused = await this.request(key, () => this.ports.debug.playDaily!(date, id));
+    if (refused) throw new Error(refused);
+    // NetEase has the list at hand once the port answered: from here on as for a song of its queue.
+    if (jump && this.queueJump === jump) Object.assign(jump, { at: performance.now(), timeout: QUEUE_JUMP_TIMEOUT_MS });
+  }
+  /** What the column of NetEase's queue is called where it is the one column (data/queue.ts queueName). */
+  queueName() {
+    return queueName(this.externalQueue ?? {});
   }
   /** NetEase's queue is always shown while NetEase is the selected source. */
   shownQueue() {
@@ -253,23 +301,44 @@ export class NeteaseSession {
   forgetQueueJumps() {
     this.queueJump = undefined;
     this.queueJumpsSuperseded.clear();
-    this.playlistAsked = undefined;
+    this.listAsked = undefined;
   }
   /**
    * Whether a play request of the user's still waits for NetEase (the owner, 2026-10-17: switching to
    * another playlist and playing a song in it took longer than it should): a song NetEase has not yet
-   * been seen playing where it was asked for, or a playlist whose 播放全部 is not yet read as NetEase's
-   * queue. The poll then reads again soon (music-app.ts refreshExternal) instead of a second later;
-   * the same reads. Ends with the request's own time (QUEUE_JUMP_TIMEOUT_MS, PLAYLIST_JUMP_TIMEOUT_MS).
+   * been seen playing where it was asked for, or a list (a playlist's 播放全部, a daily list) not yet read
+   * as NetEase's queue. The poll then reads again soon (music-app.ts refreshExternal) instead of a second
+   * later; the same reads. Ends with the request's own time (QUEUE_JUMP_TIMEOUT_MS, PLAYLIST_JUMP_TIMEOUT_MS).
    */
   awaiting(now = performance.now()) {
-    return !!this.queueJump || this.playlistWaiting(now);
+    return !!this.queueJump || this.listWaiting(now) || this.queueDue(now);
   }
-  /** A playlist asked to play (its 播放全部) that is not yet read as NetEase's queue, nor lapsed. */
-  private playlistWaiting(now = performance.now()) {
-    if (this.playlistAsked && now - this.playlistAsked.at > PLAYLIST_JUMP_TIMEOUT_MS) this.playlistAsked = undefined;
-    if (this.playlistAsked && this.externalQueue?.source?.id === this.playlistAsked.id) this.playlistAsked = undefined;
-    return !!this.playlistAsked;
+  /** Whether NetEase has just started another list by itself and its new queue is not read yet. */
+  private queueDue(now = performance.now()) {
+    return this.queueDueAt !== undefined && now - this.queueDueAt <= QUEUE_DUE_MS;
+  }
+  /** A list asked to play that is not yet read as NetEase's queue, nor lapsed. */
+  private listWaiting(now = performance.now()) {
+    const asked = this.listAsked;
+    if (!asked) return false;
+    if (now - asked.at > PLAYLIST_JUMP_TIMEOUT_MS) this.listAsked = undefined;
+    else if (!this.listRead(asked)) return true;
+    // (A daily list asked for while it is the queue already: its file is still written again, so the
+    // shelf is kept through a missing one until it is, changingList.)
+    else if (this.queueStamp !== asked.stamp) this.listAsked = undefined;
+    return false;
+  }
+  /**
+   * Whether NetEase's queue, as last read, is the list asked for. A daily list has no id: it is a queue
+   * read since, or one that has the song already; where the queue's origin is read too (playlist
+   * columns), it must also be that day's.
+   */
+  private listRead({ playlist, daily, stamp }: ListAsked) {
+    const queue = this.externalQueue;
+    if (!daily) return !!queue?.source && queue.source.id === playlist;
+    return !!queue && (this.queueStamp !== stamp || queue.tracks.some((track) => track.id === daily.song))
+      && (!this.host.preferences.playlistColumns ||
+        (queue.daily?.history === daily.history && (dailyDate(queue.daily.day) ?? daily.date) === daily.date));
   }
 
   /** NetEase's playback as its own player reports it when the port answers, else as Windows does. */
@@ -357,22 +426,23 @@ export class NeteaseSession {
     await this.refreshPlaylists();
     await this.refreshDebug();
   }
-  /** Retain known display data only while our own playlist replacement is still in flight. */
-  private changingPlaylist(now = performance.now()) {
-    return !!this.playlistAsked && now - this.playlistAsked.at <= PLAYLIST_JUMP_TIMEOUT_MS;
+  /** Retain known display data only while a replacement of the queue, ours or NetEase's own, is in flight. */
+  private changingList(now = performance.now()) {
+    return (!!this.listAsked && now - this.listAsked.at <= PLAYLIST_JUMP_TIMEOUT_MS) || this.queueDue(now);
   }
   private async refreshQueue() {
     if (!this.current()) {
       this.externalQueue = undefined;
       this.queueStamp = undefined;
+      this.trackSeen = this.queueDueAt = undefined;
       return;
     }
     try {
-      // The playlist the queue came from is asked for only with playlist columns on.
+      // The playlist or daily list the queue came from is asked for only with playlist columns on.
       const reply = await this.ports.queue.read(this.queueStamp, this.host.preferences.playlistColumns);
       // playingList may be absent or empty between the old and new queue. Do not replace all
       // playlist columns with one media card for that intermediate read, then rebuild them again.
-      if (this.externalQueue && this.changingPlaylist() &&
+      if (this.externalQueue && this.changingList() &&
         (reply.status === "missing" || (reply.status === "queue" && !reply.tracks.length))) {
         this.queueStatus = "网易云正在切换歌单，等待新的播放队列…";
         return;
@@ -383,7 +453,9 @@ export class NeteaseSession {
         this.queueStatus = "没有找到网易云保存的播放队列。请先在网易云中播放歌曲。";
       } else if (reply.status === "queue") {
         this.queueStamp = reply.stamp;
-        this.externalQueue = reply.tracks.length ? { tracks: reply.tracks, truncated: reply.truncated, source: reply.source } : undefined;
+        this.queueDueAt = undefined;
+        this.externalQueue = reply.tracks.length
+          ? { tracks: reply.tracks, truncated: reply.truncated, source: reply.source, daily: reply.daily } : undefined;
         this.queueStatus = reply.tracks.length
           ? `已读取播放队列 ${reply.tracks.length} 首${reply.truncated ? "（只显示前 3000 首）" : ""}，随网易云更新。`
           : "网易云的播放队列为空。";
@@ -451,6 +523,12 @@ export class NeteaseSession {
     }
     this.debugProbed = true;
     const now = performance.now();
+    const track = this.debugState.available ? this.debugState.trackId : undefined;
+    if (track && track !== this.trackSeen) {
+      if (this.trackSeen && this.debugState.mode !== "playFm" && this.externalQueue && !this.externalQueue.tracks.some((song) => song.id === track))
+        this.queueDueAt = now;
+      this.trackSeen = track;
+    }
     if (this.debugState.available)
       this.portSeen = { at: now, title: this.host.media?.selected?.title, trackId: this.debugState.trackId, playback: this.debugState.playback };
     else if (!this.portGrace(now)) this.portSeen = undefined;
@@ -495,12 +573,13 @@ export class NeteaseSession {
    * the queue and do nothing then, from its own buttons, its media session or the media keys
    * (2026-10-12: Rhine's previous / next went to its media session and nothing happened). Private
    * FM has no queue, and previous / next of its own. False whenever it cannot be told: the port
-   * does not answer, the queue is not shown or was cut at its limit, or a playlist's 播放全部 is not
-   * read as its queue yet (NetEase's queue is that playlist by then, saved a moment after the song).
+   * does not answer, the queue is not shown or was cut at its limit, or a list asked to play is not
+   * read as its queue yet (NetEase's queue is that list by then, saved a moment after the song), nor
+   * one NetEase has just started by itself (queueDue).
    */
   outsideQueue() {
     const queue = this.shownQueue(), id = this.debugState.trackId;
-    return !!queue && !queue.truncated && this.debugState.available && this.debugState.mode !== "playFm" && !this.playlistWaiting()
+    return !!queue && !queue.truncated && this.debugState.available && this.debugState.mode !== "playFm" && !this.listWaiting() && !this.queueDue()
       && !!id && !queue.tracks.some((track) => track.id === id);
   }
   /**
@@ -562,46 +641,64 @@ export class NeteaseSession {
   isPending(key?: string) {
     return !!key && this.pendingKey() === key;
   }
+  /** A daily song asked for whose list is not on the shelf yet: no case can show that it is on its way. */
+  get pendingOffShelf() {
+    return !!this.queueJump?.daily && this.host.indexOf(this.queueJump.key) < 0;
+  }
   /**
    * Ask NetEase to play a song of its queue, or a playlist from one of its songs (its queue
    * becomes the playlist); the poll confirms it (quickly: confirmSoon).
    */
   async playQueueSong({ key, song, playlist, from }: QueuePlay) {
     if (this.queueJump?.key === key) return;
+    this.expect({ key, song: song.id, from, timeout: playlist ? PLAYLIST_JUMP_TIMEOUT_MS : QUEUE_JUMP_TIMEOUT_MS },
+      playlist && { playlist: playlist.id });
+    const refused = await this.request(key, () => playlist
+      ? this.ports.debug.playPlaylist(playlist.id, song.id, playlist.name) : this.ports.debug.play(song.id));
+    if (refused) this.host.notify(refused);
+  }
+  /** What a play request about to be sent waits for: the song, and the list that becomes NetEase's queue with it. */
+  private expect(jump: Omit<NonNullable<NeteaseSession["queueJump"]>, "at" | "fromTrack" | "answered">, list?: Omit<ListAsked, "at" | "stamp">) {
+    const at = performance.now();
     // The playing song itself (NetEase offers no play / pause, or its playlist is asked for): not
     // a switch the poll can see. Its playlist's 播放全部 is answered as it is asked, and waits
     // (正在切换… where it was asked) until the playlist is read as NetEase's queue, as for any song.
-    if (key !== this.queuePlaying || playlist) {
+    if (jump.key !== this.queuePlaying || list) {
       if (this.queueJump) this.queueJumpsSuperseded.set(this.queueJump.key, this.queueJump.at);
-      this.queueJumpsSuperseded.delete(key);
+      this.queueJumpsSuperseded.delete(jump.key);
       this.queueJump = {
-        key, song: song.id, at: performance.now(), from, timeout: playlist ? PLAYLIST_JUMP_TIMEOUT_MS : QUEUE_JUMP_TIMEOUT_MS,
-        fromTrack: this.debugState.available ? this.debugState.trackId : undefined,
-        ...(key === this.queuePlaying ? { answered: true } : {}),
+        ...jump, at, fromTrack: this.debugState.available ? this.debugState.trackId : undefined,
+        ...(jump.key === this.queuePlaying ? { answered: true } : {}),
       };
     }
-    this.playlistAsked = playlist ? { id: playlist.id, at: performance.now() } : undefined;
+    this.listAsked = list && { ...list, stamp: this.queueStamp, at };
     this.host.confirmSoon();
     this.host.jumpChanged();
+  }
+  /** Send a play request; why it was refused, if it was, and then nothing is waited for any more. */
+  private async request(key: string, send: () => Promise<void>): Promise<string | undefined> {
+    const list = this.listAsked;
     try {
-      if (playlist) await this.ports.debug.playPlaylist(playlist.id, song.id, playlist.name);
-      else await this.ports.debug.play(song.id);
+      await send();
     } catch (error) {
       const message = String(error instanceof Error ? error.message : error);
       // It reached NetEase, which did not answer in time (busy): it may still do it, and the poll sees
       // whether it does, as for any request; its time says so if it never does.
-      if (message === PLAY_UNANSWERED) return void this.host.refresh();
-      if (this.queueJump?.key === key) this.queueJump = undefined;
-      this.playlistAsked = undefined;
-      this.host.jumpChanged();
-      this.host.notify(message);
-      return;
+      if (message !== PLAY_UNANSWERED) {
+        if (this.queueJump?.key === key) this.queueJump = undefined;
+        if (this.listAsked === list) this.listAsked = undefined;
+        this.host.jumpChanged();
+        return message;
+      }
     }
     void this.host.refresh();
+    return undefined;
   }
-  /** Bring the playing song forward unless the user is browsing elsewhere. */
+  /** Follow a new song while allowing free browsing between song changes. */
   followQueue() {
     const key = this.playingKey();
+    const songChanged = !!key && key !== this.lastKnownPlaying;
+    if (key || !this.current()) this.lastKnownPlaying = key;
     const now = performance.now();
     for (const [asked, at] of this.queueJumpsSuperseded) if (now - at > QUEUE_JUMP_TIMEOUT_MS) this.queueJumpsSuperseded.delete(asked);
     if (this.queueJump && now - this.queueJump.at > this.queueJump.timeout) {
@@ -609,11 +706,11 @@ export class NeteaseSession {
       if (!this.queueJump.answered) this.host.notify("网易云没有切换到选中的歌曲。");
       this.queueJump = undefined;
     }
-    // A playlist's 播放全部: NetEase plays the song a moment before it saves the playlist as its queue
-    // (0.3 to 1 s on the owner's NetEase). The song is not in the queue as read yet, or is in it only
-    // as the old queue had it; the request is answered, and stands until the queue is read.
-    const waitingPlaylist = this.playlistWaiting(now);
-    if (this.queueJump && waitingPlaylist && this.debugState.available && this.debugState.trackId === this.queueJump.song)
+    // A playlist's 播放全部 or a daily list: NetEase plays the song a moment before it saves the list as
+    // its queue (0.3 to 1 s on the owner's NetEase). The song is not in the queue as read yet, or is in
+    // it only as the old queue had it; the request is answered, and stands until the queue is read.
+    const waitingList = this.listWaiting(now);
+    if (this.queueJump && waitingList && this.debugState.available && this.debugState.trackId === this.queueJump.song)
       this.queueJump.answered = true;
     if (key !== this.queuePlaying) {
       this.queuePlaying = key;
@@ -629,16 +726,12 @@ export class NeteaseSession {
         this.queueJumpsSuperseded.clear();
       } else if (this.queueJump?.key === key) {
         // NetEase reports the song Rhine asked for.
+        if (this.queueJump.daily) this.queueFollowPaused = false;
         this.queueJump = undefined;
         this.queueJumpsSuperseded.clear();
       } else if (!unanswered && !this.queueJumpsSuperseded.delete(key)) {
-        // NetEase changed song by itself. The shelf goes with it only while the selection was on
-        // the playing song: a user browsing elsewhere stays. But if it answered the user's own
-        // play request with another song (it skips one it cannot play), the user asked to hear
-        // something: show what plays.
-        // So does a change after the user's own previous / next.
-        if (this.queueJump || now - this.followNextAt < QUEUE_JUMP_TIMEOUT_MS) this.queueFollowPaused = false;
-        this.followNextAt = -Infinity;
+        // A missing reading followed by the same song leaves manual browsing alone.
+        if (songChanged) this.queueFollowPaused = false;
         this.queueJump = undefined;
         this.queueJumpsSuperseded.clear();
       }
@@ -646,8 +739,9 @@ export class NeteaseSession {
       // or the box the user rests on, still stands.
       this.host.songChanged();
     }
-    // The playlist of an answered 播放全部 is read as NetEase's queue now: the request is over.
-    if (this.queueJump?.answered && !waitingPlaylist) {
+    // The list of an answered request is read as NetEase's queue now: the request is over.
+    if (this.queueJump?.answered && !waitingList) {
+      if (this.queueJump.daily) this.queueFollowPaused = false;
       this.queueJump = undefined;
       this.queueJumpsSuperseded.clear();
       this.host.jumpChanged();
@@ -655,8 +749,6 @@ export class NeteaseSession {
     if (!key || !this.host.canFollow()) return;
     const index = this.host.indexOf(key);
     const cursor = this.host.navigationSelection();
-    // Browsing another playlist's column: NetEase changing song does not pull the shelf back.
-    if (this.queueLanesShown.length && !this.laneAt(cursor)?.live) return;
     if (index < 0) return;
     if (index === cursor) {
       this.queueFollowPaused = false;

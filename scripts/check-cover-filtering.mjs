@@ -263,6 +263,9 @@ test('a returning copy\'s label keeps a canvas of its own, so an upload of it ne
   assert.match(branch, /const canvas = document\.createElement\("canvas"\);\n\s*canvas\.width = this\.labelCanvas\.width;\n\s*canvas\.height = this\.labelCanvas\.height;\n\s*this\.labelCanvas = canvas;\n\s*this\.labelTexture = this\.createLabelTexture\(\);/,
     'the lifted case draws its next label on a new canvas');
   assert.match(scene, /private createLabelTexture\(\) \{\n\s*const texture = new THREE\.CanvasTexture\(this\.labelCanvas\);/);
+  // The shelf set up on a song (the start, a rebuild) prints that song's number (2026-12-25: NO.001 until the selection moved).
+  const refresh = scene.slice(scene.indexOf('  async refreshLibrary('), scene.indexOf('\n  }\n', scene.indexOf('  async refreshLibrary(')));
+  assert.match(refresh, /this\.drawLabel\(index\);\n\s*await this\.covers\.select\(records\[index\]\);/);
 });
 
 // A painter double: records requests and resolves them on demand.
@@ -527,6 +530,48 @@ test('the atlas holds the rows the library needs, and grows keeping painted tile
   const rect = atlas.array.geometry.getAttribute('coverTile');
   showSlots(atlas, 17);
   assert.deepEqual([rect.getY(0), rect.getW(0)], [0.5, 0.5], 'slot rectangles follow the new row count');
+  atlas.dispose();
+});
+
+// 2026-12-25: a daily list started where another one stood kept the old list's prints and added its own;
+// the atlas grew and was uploaded whole, one frame of about 170 ms.
+test('a list that takes another\'s place takes the room of its prints, and the atlas does not grow for it', async () => {
+  const painter = fakePainter();
+  const atlas = new CoverAtlas(64, 4096, 4, undefined, painter);
+  const list = name => Array.from({ length: 8 }, (_, i) => record(`${name}${i}`));
+  const kept = list('kept'), before = list('before'), after = list('after');
+  const show = shelf => shelf.forEach((song, slot) => atlas.setSlot(slot, song));
+  const paint = async () => { for (const id of [...painter.jobs.keys()]) await painter.finish(id); };
+  const shown = () => { showSlots(atlas, 16); return Array.from({ length: 16 }, (_, slot) => atlas.array.geometry.getAttribute('coverScale').getX(slot) > 0); };
+  atlas.reset([...kept, ...before]);
+  show([...kept, ...before]);
+  await paint();
+  const texture = atlas.array.material.map;
+  assert.equal(texture.rows, 1, 'sixteen pictures fill one row');
+  atlas.retain([...kept, ...after]);
+  show([...kept, ...after]);
+  assert.equal(atlas.array.material.map, texture, 'the same texture, not a larger one');
+  assert.deepEqual([...painter.jobs.values()].map(({ request }) => request.title), after.map(song => song.title), 'only the new songs are painted');
+  assert.deepEqual(shown(), [...Array(8).fill(true), ...Array(8).fill(false)], 'the others stay, a new one shows once painted and never the song before it');
+  await paint();
+  assert.ok(shown().every(Boolean));
+  // With room to spare the prints of songs that left stay where they are: the list coming back shows at once.
+  atlas.reset(32);
+  show([...kept, ...before]);
+  await paint();
+  atlas.retain([...kept, ...after]);
+  show([...kept, ...after]);
+  await paint();
+  atlas.retain([...kept, ...before]);
+  show([...kept, ...before]);
+  assert.equal(painter.jobs.size, 0, 'nothing painted again');
+  assert.ok(shown().every(Boolean));
+  // Prints of songs still in the library keep their place when they scroll off: then the atlas grows, as before.
+  atlas.reset([...kept, ...before]);
+  show([...kept, ...before]);
+  await paint();
+  for (let slot = 8; slot < 16; slot++) atlas.setSlot(slot, after[slot - 8]);
+  assert.equal(atlas.array.material.map.rows, 2);
   atlas.dispose();
 });
 

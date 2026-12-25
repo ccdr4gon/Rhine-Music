@@ -11,7 +11,8 @@ export { COVER_INSET, containCover, coverArtScale } from "./cover-paint.ts";
 // Print on the glass surface. No transmitting/frosted layer sits over the image.
 export const COVER_SIZE = MUSIC_COVER;
 
-type Tile = { key: string; scale: [number, number]; tint?: CoverTint; ready: boolean; refs: number; used: number; request?: number };
+/** `gone`: its song has left the library (retain), so its place is the first to be painted over. */
+type Tile = { key: string; scale: [number, number]; tint?: CoverTint; ready: boolean; refs: number; used: number; request?: number; gone?: boolean };
 
 /**
  * One atlas for the visible pool, regardless of total library size. Tiles are
@@ -223,24 +224,48 @@ export class CoverAtlas {
     }
   }
 
+  /**
+   * The library's songs changed under the shelf (scene.relayout). Prints of songs it no longer has give
+   * up their places first; with a list taking another's place (today's daily list for yesterday's) the
+   * atlas grew instead, and a larger one is uploaded whole: one frame of about 170 ms on a fast PC
+   * (2026-12-25). Every slot is given its song again (setSlot) before the next picture.
+   */
+  retain(records: readonly ArchiveRecord[]) {
+    const kept = new Set(records.map((record) => this.keyOf(record)));
+    this.slotKeys.forEach((key, slot) => {
+      if (key === undefined || kept.has(key)) return;
+      this.release(slot);
+      this.slotKeys[slot] = undefined;
+    });
+    for (const tile of this.tiles) if (tile) tile.gone = !kept.has(tile.key);
+  }
+
+  /** The tile no slot has shown for longest, -1 when every one is in use; `gone`: only of songs that left. */
+  private oldestUnused(gone = false) {
+    let index = -1, oldest = Infinity;
+    this.tiles.forEach((tile, i) => {
+      if (tile && tile.refs === 0 && tile.used < oldest && (!gone || tile.gone)) {
+        oldest = tile.used;
+        index = i;
+      }
+    });
+    return index;
+  }
+
   private allocate(key: string, record: ArchiveRecord | undefined) {
     let index = this.tiles.findIndex((tile) => tile === undefined);
+    if (index < 0) index = this.oldestUnused(true);
     if (index < 0 && this.rows < this.maxRows) {
       this.resize(Math.min(this.maxRows, this.rows * 2));
       index = this.tiles.findIndex((tile) => tile === undefined);
     }
     if (index < 0) {
       // At most one tile per slot is referenced, so a full-size atlas always has a free one.
-      let oldest = Infinity;
-      this.tiles.forEach((tile, i) => {
-        if (tile && tile.refs === 0 && tile.used < oldest) {
-          oldest = tile.used;
-          index = i;
-        }
-      });
+      index = this.oldestUnused();
       if (index < 0) throw new Error("Cover atlas invariant: every tile is in use");
-      this.tileOfKey.delete(this.tiles[index]!.key);
     }
+    const before = this.tiles[index];
+    if (before) this.tileOfKey.delete(before.key);
     const tile: Tile = { key, scale: [0, 0], ready: false, refs: 0, used: ++this.clock };
     // The lifted case of this album already shows its sharp print (at start-up it is
     // selected before any slot shows it): the shelf takes that print's colour.
